@@ -2,6 +2,13 @@
 
 A Valorant stats overlay that shows player ranks, performance, and loadouts during agent select and in-game. Features a "star" indicator that highlights other Star Client users in your matches.
 
+## Install
+
+Download from the [latest release](https://github.com/resirch/star-client/releases/latest):
+
+- **Installer (recommended):** `star-client-setup.exe` — installs per-user without admin rights, adds a Start Menu shortcut and uninstaller, and optionally starts at sign-in.
+- **Portable:** `star-client-portable.exe` — standalone executable, no installation required.
+
 ## Features
 
 - In-game overlay with player stats (rank, RR, K/D, HS%, win rate, peak rank, skins)
@@ -17,15 +24,16 @@ A Valorant stats overlay that shows player ranks, performance, and loadouts duri
 
 - Windows 10/11
 - Valorant set to **Borderless Windowed** mode
-- Rust toolchain (for building from source)
+- Rust toolchain (for building from source) and [Inno Setup 6](https://jrsoftware.org/isinfo.php) (for building the installer)
 
 ## Building
 
-```
+```powershell
 cargo build --release --package star-client
+iscc installer\star-client.iss
 ```
 
-The binary will be at `target/release/star-client.exe`.
+The executable is written to `target\release\star-client.exe` and the installer to `dist\star-client-setup.exe`.
 
 ## Configuration
 
