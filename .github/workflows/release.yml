@@ -21,10 +21,39 @@ jobs:
       - name: Build star-client
         run: cargo build --release --package star-client
 
-      - name: Upload star-client artifact
+      - name: Build Windows installer and portable binary
+        shell: pwsh
+        run: |
+          $cargoToml = Get-Content -Raw Cargo.toml
+          if ($cargoToml -notmatch '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') {
+            throw 'Could not read [workspace.package] version from Cargo.toml.'
+          }
+          $version = $Matches[1]
+          $icon = Get-ChildItem -Path target/release/build -Filter star-app-icon.ico -Recurse -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          }
+          if (-not (Test-Path $iscc)) {
+            throw 'Inno Setup (iscc) not found.'
+          }
+          $isccArgs = @("/DMyAppVersion=$version")
+          if ($icon) {
+            $isccArgs += "/DMyAppIcon=$icon"
+          }
+          $isccArgs += "installer/star-client.iss"
+          & $iscc @isccArgs
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+          Copy-Item target/release/star-client.exe dist/star-client-portable.exe -Force
+
+      - name: Upload star-client artifacts
         uses: actions/upload-artifact@v4
         with:
           name: star-client-windows
-          path: target/release/star-client.exe
-
-
+          path: |
+            dist/star-client-setup.exe
+            dist/star-client-portable.exe
