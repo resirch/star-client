@@ -42,16 +42,24 @@ jobs:
               }
             }
 
-            throw 'Could not find [workspace.package] version in Cargo.toml.'
+            return ''
           }
 
           $currentText = Get-Content -Raw Cargo.toml
           $currentVersion = Get-WorkspaceVersionFromText $currentText
+          if (-not $currentVersion) {
+            throw 'Could not find [workspace.package] version in Cargo.toml.'
+          }
+
+          # The previous commit can be gone (force push) or have no workspace version yet.
+          # The previous version stays empty then, and only the tag decides.
           $previousVersion = ''
 
           if ('${{ github.event_name }}' -eq 'push' -and '${{ github.event.before }}' -notmatch '^0+$') {
-            $previousText = git show '${{ github.event.before }}:Cargo.toml'
-            $previousVersion = Get-WorkspaceVersionFromText ($previousText -join "`n")
+            $previousText = git show '${{ github.event.before }}:Cargo.toml' 2>$null
+            if ($LASTEXITCODE -eq 0) {
+              $previousVersion = Get-WorkspaceVersionFromText ($previousText -join "`n")
+            }
           }
 
           $tag = "v$currentVersion"
