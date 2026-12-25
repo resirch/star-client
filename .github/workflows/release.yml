@@ -14,9 +14,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
-
+      # Uses the Rust toolchain already on the runner; updating it took up to 28s.
+      # GitHub hides a branch's cache from other branches, so only main saves one.
+      # version-release.yml reads the same shared-key.
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build star-client
         run: cargo build --release --package star-client

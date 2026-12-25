@@ -47,6 +47,7 @@ impl AppState {
 
 const WAITING_FOR_CLIENT_DEBOUNCE_POLLS: u8 = 3;
 const MENU_DECISION_LOG_INTERVAL_POLLS: u16 = 6;
+const SCREEN_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
 const DETECTION_AUTH_REFRESH_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
 const PARTY_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const PARTY_PRESENCE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
@@ -70,6 +71,61 @@ impl AppState {
     }
 }
 
+/// Waits for the next regular poll, or less if a match starts first. In the menu
+/// and agent select it asks the Riot Client on this PC which screen the game is on,
+/// which costs no requests to Riot's servers.
+async fn wait_for_next_poll(
+    poll_interval: &mut tokio::time::Interval,
+    api: &RwLock<RiotApiClient>,
+    shown_state: &GameState,
+    noticed_screen: &mut Option<String>,
+) {
+    loop {
+        tokio::select! {
+            biased;
+            _ = poll_interval.tick() => return,
+            screen = local_game_screen(api), if current_screen(shown_state).is_some() => {
+                if let Some(screen) = screen {
+                    if is_new_screen(shown_state, screen, noticed_screen) {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn local_game_screen(api: &RwLock<RiotApiClient>) -> Option<String> {
+    tokio::time::sleep(SCREEN_CHECK_INTERVAL).await;
+    let presence = api.read().await.get_self_presence_json().await.ok()??;
+    Some(SelfPresence::from_json(&presence).session_loop_state.to_ascii_uppercase())
+}
+
+/// The name the game client uses for a screen a match can start from.
+fn current_screen(state: &GameState) -> Option<&'static str> {
+    match state {
+        GameState::Menu => Some("MENUS"),
+        GameState::Pregame { .. } => Some("PREGAME"),
+        _ => None,
+    }
+}
+
+/// True once per change, so a client that disagrees with Riot's servers for a while
+/// causes one extra poll and not one every half second.
+fn is_new_screen(shown: &GameState, screen: String, noticed: &mut Option<String>) -> bool {
+    if current_screen(shown) == Some(screen.as_str()) {
+        *noticed = None;
+        return false;
+    }
+    if !matches!(screen.as_str(), "MENUS" | "PREGAME" | "INGAME")
+        || noticed.as_deref() == Some(screen.as_str())
+    {
+        return false;
+    }
+    *noticed = Some(screen);
+    true
+}
+
 pub async fn run_data_loop(
     app_state: Arc<RwLock<AppState>>,
     api: Arc<RwLock<RiotApiClient>>,
@@ -82,7 +138,10 @@ pub async fn run_data_loop(
         PlayerHistory::open(&data_dir).ok()
     };
 
+    let mut noticed_screen = None;
     let mut poll_interval = tokio::time::interval(std::time::Duration::from_secs(5));
+    // After a slow poll, wait again instead of catching up with back-to-back polls.
+    poll_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut waiting_for_client_polls = 0u8;
     let mut menu_detection_polls = 0u16;
     let mut last_detection_auth_refresh = None;
@@ -92,7 +151,8 @@ pub async fn run_data_loop(
     };
 
     loop {
-        poll_interval.tick().await;
+        let shown_state = app_state.read().await.game_state.clone();
+        wait_for_next_poll(&mut poll_interval, &api, &shown_state, &mut noticed_screen).await;
         *poll_heartbeat.lock() = std::time::Instant::now();
 
         if quit_flag.load(Ordering::Relaxed) {
@@ -358,12 +418,13 @@ pub async fn run_data_loop(
             }
 
             if new_state.is_in_match() && !players_data.is_empty() {
-                apply_party_lookups(&api_guard, &mut players_data, config.behavior.party_finder)
-                    .await;
-            }
-
-            if config.star.enabled {
-                presence::mark_star_users(&star_client, &mut players_data).await;
+                apply_party_lookups(
+                    &api_guard,
+                    &match_id,
+                    &mut players_data,
+                    config.behavior.party_finder,
+                )
+                .await;
             }
 
             let local_puuid = {
@@ -507,6 +568,11 @@ pub async fn run_data_loop(
                 }
             }
 
+            let roster_puuids: Vec<String> = players_data
+                .iter()
+                .map(|player| player.puuid.clone())
+                .collect();
+
             // Show basic info immediately
             {
                 let mut state = app_state.write().await;
@@ -523,6 +589,10 @@ pub async fn run_data_loop(
                 state.players = players_data;
                 state.match_context = ctx;
                 state.last_match_id = match_id.clone();
+            }
+
+            if config.star.enabled {
+                presence::mark_star_users(&app_state, &star_client, roster_puuids);
             }
 
             let player_count = {
@@ -611,6 +681,8 @@ pub async fn run_data_loop(
                             continue;
                         }
 
+                        // The star lookup may have answered while this player was enriched.
+                        player.is_star_user = state.players[i].is_star_user;
                         state.players[i] = player;
                         if let Some(history) = &history {
                             if state.players[i].puuid != local_puuid && state.players[i].enriched {
@@ -636,13 +708,9 @@ pub async fn run_data_loop(
                 }
             }
         } else if matches!(new_state, GameState::Menu) {
-            let mut refreshed_players =
+            let refreshed_players =
                 fetch_players_for_state_with_reauth(&mut api_guard, &new_state, &config).await;
             if !refreshed_players.is_empty() {
-                if config.star.enabled {
-                    presence::mark_star_users(&star_client, &mut refreshed_players).await;
-                }
-
                 let new_player_puuids: Vec<String> = {
                     let state = app_state.read().await;
                     refreshed_players
@@ -665,6 +733,14 @@ pub async fn run_data_loop(
                     }
                 }
                 drop(state);
+
+                if config.star.enabled {
+                    presence::mark_star_users(
+                        &app_state,
+                        &star_client,
+                        new_player_puuids.clone(),
+                    );
+                }
 
                 if !new_player_puuids.is_empty() {
                     tracing::debug!(
@@ -706,6 +782,7 @@ pub async fn run_data_loop(
                             .iter_mut()
                             .find(|existing| existing.puuid == player.puuid)
                         {
+                            player.is_star_user = existing.is_star_user;
                             *existing = player;
                         }
 
@@ -730,6 +807,7 @@ pub async fn run_data_loop(
             if !refreshed_players.is_empty() {
                 apply_party_lookups(
                     &api_guard,
+                    match_id,
                     &mut refreshed_players,
                     config.behavior.party_finder,
                 )
@@ -781,6 +859,7 @@ pub async fn run_data_loop(
                 }
                 apply_party_lookups(
                     &api_guard,
+                    match_id,
                     &mut refreshed_players,
                     config.behavior.party_finder,
                 )
@@ -825,7 +904,7 @@ pub async fn run_data_loop(
         }
 
         // Phase 3: Re-enrich players that failed on previous attempts
-        if !match_id.is_empty() {
+        if !match_id.is_empty() && !api_guard.is_rate_limited() {
             let local_puuid = {
                 let state = app_state.read().await;
                 state.local_puuid.clone()
@@ -839,7 +918,7 @@ pub async fn run_data_loop(
                         .players
                         .iter()
                         .enumerate()
-                        .filter(|(_, p)| !p.enriched && !p.puuid.is_empty())
+                        .filter(|(_, p)| (!p.enriched || p.retry_stats) && !p.puuid.is_empty())
                         .map(|(i, p)| (i, p.puuid.clone()))
                         .collect()
                 }
@@ -874,6 +953,7 @@ pub async fn run_data_loop(
 
                     let mut state = app_state.write().await;
                     if *idx < state.players.len() && state.players[*idx].puuid == *puuid {
+                        player.is_star_user = state.players[*idx].is_star_user;
                         state.players[*idx] = player;
                         if let Some(history) = &history {
                             if state.players[*idx].puuid != local_puuid
@@ -1307,6 +1387,7 @@ fn is_ingame_match_id_change(previous_state: &GameState, new_state: &GameState) 
 
 async fn apply_party_lookups(
     api: &RiotApiClient,
+    match_id: &str,
     players: &mut [PlayerDisplayData],
     party_finder: bool,
 ) {
@@ -1327,9 +1408,12 @@ async fn apply_party_lookups(
 
     if party_finder
         && !skip_history_party_finder
-        && tokio::time::timeout(PARTY_LOOKUP_TIMEOUT, party::detect_parties(api, players))
-            .await
-            .is_err()
+        && tokio::time::timeout(
+            PARTY_LOOKUP_TIMEOUT,
+            party::detect_parties(api, match_id, players),
+        )
+        .await
+        .is_err()
     {
         tracing::warn!("Party history lookup timed out; showing roster without it");
     }
@@ -1418,6 +1502,7 @@ fn carry_over_enrichment(player: &mut PlayerDisplayData, source: &PlayerDisplayD
     player.last_seen_agent_name = source.last_seen_agent_name.clone();
     player.last_seen_kd = source.last_seen_kd;
     player.enriched = source.enriched;
+    player.retry_stats = source.retry_stats;
 }
 
 fn carry_over_existing_enrichment(
@@ -1459,7 +1544,7 @@ mod tests {
         carry_over_enrichment, carry_over_existing_enrichment, carry_over_parties,
         carry_over_party, hydrate_player_history, is_ingame_match_id_change, merge_live_players,
         merge_match_players, merge_or_swap_side_change, player_roster_is_subset,
-        same_player_roster, should_fetch_initial_player_snapshot, should_fetch_menu_party,
+        same_player_roster, should_fetch_initial_player_snapshot,
         presence_rounds_for_match, should_refresh_encounter_identity, stabilize_game_state,
         sync_current_match_history, WAITING_FOR_CLIENT_DEBOUNCE_POLLS,
     };
@@ -1860,12 +1945,6 @@ mod tests {
     }
 
     #[test]
-    fn fetches_menu_party_while_in_menu() {
-        assert!(should_fetch_menu_party(&GameState::Menu));
-        assert!(!should_fetch_menu_party(&GameState::WaitingForClient));
-    }
-
-    #[test]
     fn menu_live_poll_does_not_use_initial_player_snapshot() {
         assert!(should_fetch_initial_player_snapshot(
             &GameState::Menu,
@@ -2082,42 +2161,6 @@ mod tests {
     }
 
     #[test]
-    fn live_merge_populates_empty_players_instead_of_skipping() {
-        // Simulates the bug: initial pregame fetch returned empty (ally_team
-        // not populated yet). On the next poll the fetch succeeds, but the old
-        // code skipped the merge because `!state.players.is_empty()` was false.
-        let mut existing: Vec<PlayerDisplayData> = Vec::new();
-
-        let refreshed = vec![
-            PlayerDisplayData {
-                puuid: "player-1".into(),
-                game_name: "Alice".into(),
-                tag_line: "NA1".into(),
-                agent_name: "Jett".into(),
-                ..Default::default()
-            },
-            PlayerDisplayData {
-                puuid: "player-2".into(),
-                game_name: "Bob".into(),
-                tag_line: "NA1".into(),
-                agent_name: "Sage".into(),
-                ..Default::default()
-            },
-        ];
-
-        // With the fix: when existing is empty, assign directly instead of merging
-        if existing.is_empty() {
-            existing = refreshed;
-        } else {
-            merge_live_players(&mut existing, refreshed);
-        }
-
-        assert_eq!(existing.len(), 2);
-        assert_eq!(existing[0].game_name, "Alice");
-        assert_eq!(existing[1].game_name, "Bob");
-    }
-
-    #[test]
     fn detects_ingame_match_id_change() {
         assert!(is_ingame_match_id_change(
             &GameState::Ingame {
@@ -2269,5 +2312,24 @@ mod tests {
             },
         }));
         assert_eq!(presence_rounds_for_match(&presence, "match-1"), Some(13));
+    }
+
+    #[test]
+    fn a_new_screen_causes_one_early_poll() {
+        let mut noticed = None;
+        let mut check = |shown: &GameState, screen: &str| {
+            super::is_new_screen(shown, screen.into(), &mut noticed)
+        };
+        let agent_select = GameState::Pregame {
+            match_id: "match-1".into(),
+        };
+
+        assert!(!check(&GameState::Menu, "MENUS"));
+        assert!(!check(&GameState::Menu, ""));
+        assert!(check(&GameState::Menu, "PREGAME"));
+        assert!(!check(&GameState::Menu, "PREGAME"));
+        assert!(!check(&agent_select, "PREGAME"));
+        assert!(check(&agent_select, "INGAME"));
+        assert!(!check(&agent_select, "INGAME"));
     }
 }

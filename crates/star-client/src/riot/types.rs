@@ -620,6 +620,9 @@ pub struct PlayerDisplayData {
     pub last_seen_kd: Option<f64>,
     #[serde(skip)]
     pub enriched: bool,
+    /// Riot refused some requests for this player, so K/D may be missing.
+    #[serde(skip)]
+    pub retry_stats: bool,
 }
 
 pub const RANK_NAMES: &[&str] = &[

@@ -1,5 +1,6 @@
 use crate::riot::types::MatchDetailsResponse;
 
+#[derive(Debug, Clone, PartialEq)]
 pub struct PerformanceStats {
     pub kd: f64,
     pub kills: i32,

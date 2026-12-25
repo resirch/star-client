@@ -1,12 +1,21 @@
 use anyhow::Result;
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
+};
+use std::str::FromStr;
 
 const ACTIVE_USER_WINDOW_SQL: &str = "-5 minutes";
 
 pub async fn init_pool(database_url: &str) -> Result<SqlitePool> {
+    // The default journal syncs the disk several times per heartbeat and makes
+    // lookups wait for writes. A power cut can lose the last few heartbeats, which
+    // clients send again within a minute.
+    let options = SqliteConnectOptions::from_str(database_url)?
+        .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Normal);
     let pool = SqlitePoolOptions::new()
         .max_connections(5)
-        .connect(database_url)
+        .connect_with(options)
         .await?;
 
     sqlx::query(
@@ -114,6 +123,15 @@ mod tests {
             db_path.to_string_lossy().replace('\\', "/")
         );
         init_pool(&database_url).await.expect("create test pool")
+    }
+
+    #[tokio::test]
+    async fn database_uses_the_write_ahead_log() {
+        let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&test_pool().await)
+            .await
+            .unwrap();
+        assert_eq!(mode, "wal");
     }
 
     #[tokio::test]
