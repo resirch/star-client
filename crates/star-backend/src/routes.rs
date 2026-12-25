@@ -25,10 +25,8 @@ pub async fn register(
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
 
-    tracing::info!(
-        "Registered user: {}...",
-        &req.puuid[..8.min(req.puuid.len())]
-    );
+    let short_id: String = req.puuid.chars().take(8).collect();
+    tracing::info!("Registered user: {}...", short_id);
 
     Ok(Json(RegisterResponse { session_token }))
 }
@@ -96,4 +94,28 @@ pub async fn health(State(pool): State<SqlitePool>) -> Json<HealthResponse> {
         status: "ok".into(),
         active_users: active,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn register_accepts_ids_with_multi_byte_characters() {
+        // The log line only reads the ID while logging is on, as it is in production.
+        let _logging = tracing::subscriber::set_default(
+            tracing_subscriber::fmt().with_test_writer().finish(),
+        );
+        let db = std::env::temp_dir().join(format!("star-backend-test-{}.db", uuid::Uuid::new_v4()));
+        let url = format!("sqlite:{}?mode=rwc", db.display());
+        let pool = db::init_pool(&url).await.unwrap();
+
+        // Byte 8 falls inside the last character.
+        let request = RegisterRequest {
+            puuid: "1234567\u{e9}".into(),
+            client_version: "test".into(),
+        };
+
+        assert!(register(State(pool), Json(request)).await.is_ok());
+    }
 }
