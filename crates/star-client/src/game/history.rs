@@ -458,4 +458,38 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(data_dir);
     }
+
+    #[test]
+    fn opens_a_database_from_the_first_release() {
+        let data_dir =
+            std::env::temp_dir().join(format!("star-client-history-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        rusqlite::Connection::open(data_dir.join("history.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE encounters (
+                    puuid TEXT NOT NULL,
+                    game_name TEXT NOT NULL DEFAULT '',
+                    tag_line TEXT NOT NULL DEFAULT '',
+                    times_seen INTEGER NOT NULL DEFAULT 1,
+                    last_seen TEXT NOT NULL DEFAULT (datetime('now')),
+                    PRIMARY KEY (puuid)
+                );
+                INSERT INTO encounters (puuid, game_name, times_seen) VALUES ('p', 'Old', 4);",
+            )
+            .unwrap();
+
+        let history = PlayerHistory::open(&data_dir).unwrap();
+        let old = history.encounter("p", "new-match").unwrap();
+        assert_eq!((old.game_name.as_str(), old.times_seen), ("Old", 4));
+
+        history
+            .record_encounter("p", "new-match", "Old", "TAG", "Bind", "Sova", true, Some(1.5), true)
+            .unwrap();
+        let updated = history.encounter("p", "another-match").unwrap();
+        assert_eq!((updated.times_seen, updated.last_map_name.as_str()), (5, "Bind"));
+        assert_eq!(updated.last_match_kd, Some(1.5));
+
+        std::fs::remove_dir_all(data_dir).ok();
+    }
 }
