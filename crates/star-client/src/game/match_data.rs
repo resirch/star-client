@@ -30,6 +30,14 @@ pub fn is_range_flow(provisioning_flow: &str) -> bool {
     provisioning_flow.eq_ignore_ascii_case("ShootingRange")
 }
 
+/// Whether a match is the Range, going by its map when Riot leaves the flow out.
+pub fn is_range(provisioning_flow: Option<&str>, map_id: Option<&str>) -> bool {
+    is_range_flow(&provisioning_flow_or_range(
+        provisioning_flow.map(str::to_string),
+        map_id.unwrap_or_default(),
+    ))
+}
+
 /// Fills in the Range's flow from its map path ("/Game/Maps/Poveglia/Range")
 /// when Riot leaves the provisioning flow out.
 fn provisioning_flow_or_range(flow: Option<String>, map_id: &str) -> String {
