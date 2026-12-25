@@ -1,6 +1,7 @@
-use super::{auth, endpoints, lockfile, types::*};
+use super::{auth, endpoints, lockfile, rate_limit::rate_limit_wait, types::*};
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const RIOT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -8,6 +9,7 @@ const RIOT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone)]
 pub struct RiotApiClient {
     http: reqwest::Client,
+    rate_limited_until: Arc<parking_lot::Mutex<Option<Instant>>>,
     auth: RiotAuth,
     client_version: String,
     content_cache: Option<ContentResponse>,
@@ -31,6 +33,7 @@ impl RiotApiClient {
 
         Ok(Self {
             http,
+            rate_limited_until: Arc::default(),
             auth,
             client_version: String::new(),
             content_cache: None,
@@ -43,6 +46,32 @@ impl RiotApiClient {
             unknown_map_ids: HashSet::new(),
             skin_cache: HashMap::new(),
         })
+    }
+
+    /// When Riot's last request to slow down ends, or ended.
+    pub fn rate_limited_until(&self) -> Option<Instant> {
+        *self.rate_limited_until.lock()
+    }
+
+    pub fn is_rate_limited(&self) -> bool {
+        self.rate_limited_until()
+            .is_some_and(|until| until > Instant::now())
+    }
+
+    /// Turns "too many requests" into an error and remembers how long to wait.
+    fn check_rate_limit(&self, response: reqwest::Response) -> Result<reqwest::Response> {
+        if response.status() != reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Ok(response);
+        }
+        let wait = rate_limit_wait(
+            response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok()),
+        );
+        let mut until = self.rate_limited_until.lock();
+        *until = (*until).max(Some(Instant::now() + wait));
+        anyhow::bail!("Riot rate limit reached, waiting {} s", wait.as_secs())
     }
 
     pub fn puuid(&self) -> &str {
@@ -174,6 +203,7 @@ impl RiotApiClient {
             .headers(self.riot_headers())
             .send()
             .await?;
+        let response = self.check_rate_limit(response)?;
 
         let status = response.status();
         let resp_text = response.text().await?;
@@ -231,7 +261,7 @@ impl RiotApiClient {
             .headers(self.riot_headers())
             .send()
             .await?;
-        let text = resp.text().await?;
+        let text = self.check_rate_limit(resp)?.text().await?;
         let parsed: CompetitiveUpdatesResponse = serde_json::from_str(&text).map_err(|e| {
             tracing::debug!("Competitive updates response body: {}", text);
             e
@@ -248,10 +278,8 @@ impl RiotApiClient {
             .get(&url)
             .headers(self.riot_headers())
             .send()
-            .await?
-            .json()
             .await?;
-        Ok(resp)
+        Ok(self.check_rate_limit(resp)?.json().await?)
     }
 
     /// Fetches match details into a caller-chosen shape, so callers that only
@@ -301,10 +329,8 @@ impl RiotApiClient {
             .get(&url)
             .headers(self.riot_headers())
             .send()
-            .await?
-            .json()
             .await?;
-        Ok(resp)
+        Ok(self.check_rate_limit(resp)?.json().await?)
     }
 
     // --- Name Service ---
