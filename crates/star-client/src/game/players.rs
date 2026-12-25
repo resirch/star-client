@@ -60,7 +60,7 @@ pub fn build_season_lookup(content: &ContentResponse) -> SeasonLookup {
 pub async fn fetch_pregame_players(
     api: &mut RiotApiClient,
     match_id: &str,
-    config: &Config,
+    _config: &Config,
 ) -> Result<Vec<PlayerDisplayData>> {
     tracing::debug!("Fetching pregame players for match_id={}", match_id);
     let pregame = api.get_pregame_match(match_id).await?;
@@ -68,9 +68,6 @@ pub async fn fetch_pregame_players(
     if let Err(e) = api.fetch_agents().await {
         tracing::warn!("Failed to fetch agent data from valorant-api.com: {}", e);
     }
-    api.fetch_skin_levels(overlay_weapon_uuid(&config.overlay.weapon))
-        .await
-        .ok();
 
     let pregame_teams = pregame_match_teams(&pregame);
     let mut puuids: Vec<String> = Vec::new();
@@ -1107,7 +1104,7 @@ pub fn normalize_overlay_weapon(name: &str) -> &'static str {
         .unwrap_or("Vandal")
 }
 
-fn overlay_weapon_uuid(weapon_name: &str) -> &'static str {
+pub fn overlay_weapon_uuid(weapon_name: &str) -> &'static str {
     match normalize_overlay_weapon(weapon_name) {
         "Vandal" => "9c82e19d-4575-0200-1a81-3eacf00cf872",
         "Phantom" => "ee8e8d15-496b-07ac-e5f6-8fae5d4c7b1a",
