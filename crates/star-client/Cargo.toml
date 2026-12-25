@@ -21,12 +21,11 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 directories = "5"
 tray-icon = "0.19"
 discord-rich-presence = "1.1"
-winit = "0.30"
 parking_lot = "0.12"
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 anyhow = "1"
-image = "0.25.10"
+image = { version = "0.25.10", default-features = false, features = ["ico", "jpeg", "png"] }
 semver = "1"
 
 [target.'cfg(windows)'.dependencies]
@@ -39,5 +38,5 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [build-dependencies]
-image = "0.25.10"
+image = { version = "0.25.10", default-features = false, features = ["ico", "jpeg", "png"] }
 winres = "0.1.12"
