@@ -550,7 +550,15 @@ fn measure_column_widths(
                 player_display_name(player, config, local_party_id, local_party_number)
             }),
         ),
-        rank: rank_column_width(ctx, players, config, &header_font, &body_font, &loading),
+        rank: rank_column_width(
+            ctx,
+            "RANK",
+            &body_font,
+            &header_font,
+            players.iter().map(|player| player.enriched.then_some(player.current_rank)),
+            config,
+            &loading,
+        ),
         rr: text_column_width(
             ctx,
             "RR",
@@ -560,15 +568,24 @@ fn measure_column_widths(
                 .iter()
                 .map(|player| rr_column_value(player, &loading)),
         ),
-        previous_rank: previous_rank_column_width(
+        previous_rank: rank_column_width(
             ctx,
-            players,
-            config,
-            &header_font,
+            "PREV",
             &body_font,
+            &header_font,
+            players.iter().map(|player| player.enriched.then_some(player.previous_rank)),
+            config,
             &loading,
         ),
-        peak_rank: peak_column_width(ctx, players, config, &header_font, &body_font, &loading),
+        peak_rank: rank_column_width(
+            ctx,
+            "PEAK",
+            &body_font,
+            &header_font,
+            players.iter().map(|player| player.enriched.then_some(player.peak_rank)),
+            config,
+            &loading,
+        ),
         leaderboard: if show_leaderboard {
             text_column_width(
                 ctx,
@@ -655,82 +672,7 @@ where
     width + CELL_PAD * 2.0 + HDR_DIVIDER_W
 }
 
-fn rank_column_width(
-    ctx: &egui::Context,
-    players: &[PlayerDisplayData],
-    config: &Config,
-    header_font: &egui::FontId,
-    body_font: &egui::FontId,
-    loading: &str,
-) -> f32 {
-    rank_column_width_for(
-        ctx,
-        "RANK",
-        body_font,
-        header_font,
-        players.iter().map(|player| {
-            if player.enriched {
-                player.current_rank
-            } else {
-                -1
-            }
-        }),
-        config,
-        loading,
-    )
-}
-
-fn previous_rank_column_width(
-    ctx: &egui::Context,
-    players: &[PlayerDisplayData],
-    config: &Config,
-    header_font: &egui::FontId,
-    body_font: &egui::FontId,
-    loading: &str,
-) -> f32 {
-    rank_column_width_for(
-        ctx,
-        "PREV",
-        body_font,
-        header_font,
-        players.iter().map(|player| {
-            if player.enriched {
-                player.previous_rank
-            } else {
-                -1
-            }
-        }),
-        config,
-        loading,
-    )
-}
-
-fn peak_column_width(
-    ctx: &egui::Context,
-    players: &[PlayerDisplayData],
-    config: &Config,
-    header_font: &egui::FontId,
-    body_font: &egui::FontId,
-    loading: &str,
-) -> f32 {
-    rank_column_width_for(
-        ctx,
-        "PEAK",
-        body_font,
-        header_font,
-        players.iter().map(|player| {
-            if player.enriched {
-                player.peak_rank
-            } else {
-                -1
-            }
-        }),
-        config,
-        loading,
-    )
-}
-
-fn rank_column_width_for<I>(
+fn rank_column_width<I>(
     ctx: &egui::Context,
     header: &str,
     body_font: &egui::FontId,
@@ -740,11 +682,11 @@ fn rank_column_width_for<I>(
     loading: &str,
 ) -> f32
 where
-    I: IntoIterator<Item = i32>,
+    I: IntoIterator<Item = Option<i32>>,
 {
     let mut width = measure_text_width(ctx, header_font, header);
     for tier in tiers {
-        let value_width = if tier >= 0 {
+        let value_width = if let Some(tier) = tier {
             measure_rank_width(ctx, tier, config, body_font)
         } else {
             measure_text_width(ctx, body_font, loading)
@@ -1680,10 +1622,6 @@ fn state_color(state: &GameState) -> egui::Color32 {
     }
 }
 
-fn rr_column_visible(config: &Config) -> bool {
-    config.columns.rr
-}
-
 fn loading_dots(ctx: &egui::Context) -> String {
     // Keep it ASCII so it renders consistently on the overlay.
     let t = ctx.input(|i| i.time);
@@ -2178,7 +2116,7 @@ fn format_skin_name(raw_skin_name: &str, weapon_name: &str, truncate_skins: bool
         return String::new();
     }
 
-    let standard_full_name = standard_skin_name(weapon_name);
+    let standard_full_name = crate::game::players::standard_skin_name(weapon_name);
     if raw_skin_name.eq_ignore_ascii_case("standard")
         || raw_skin_name.eq_ignore_ascii_case(&standard_full_name)
         || is_standard_weapon_name(raw_skin_name, weapon_name)
@@ -2231,15 +2169,6 @@ fn strip_weapon_suffix<'a>(skin_name: &'a str, weapon_name: &str) -> &'a str {
     }
 }
 
-fn standard_skin_name(weapon_name: &str) -> String {
-    let weapon_name = weapon_name.trim();
-    if weapon_name.is_empty() {
-        "Standard".to_string()
-    } else {
-        format!("Standard {weapon_name}")
-    }
-}
-
 fn is_standard_weapon_name(raw_skin_name: &str, weapon_name: &str) -> bool {
     let weapon_name = weapon_name.trim();
     !weapon_name.is_empty() && raw_skin_name.eq_ignore_ascii_case(weapon_name)
@@ -2250,12 +2179,12 @@ mod tests {
     use super::{
         earned_rr_column_value, format_last_seen_summary, format_rank_parts, format_server_id,
         format_skin_name, leaderboard_column_visible, local_party_marker, party_grouped_players,
-        party_indicator_number, party_row_groups, player_display_name, rr_column_visible,
+        party_indicator_number, party_row_groups, player_display_name,
         shares_local_party, skin_column_visible, winrate_column_value,
     };
     use crate::config::{ColumnConfig, Config};
     use crate::game::state::GameState;
-    use crate::game::teams::team_sections;
+    use crate::game::teams::team_layout;
     use crate::riot::types::PlayerDisplayData;
 
     fn player(puuid: &str, team_id: &str) -> PlayerDisplayData {
@@ -2275,7 +2204,7 @@ mod tests {
             player("enemy-2", "Red"),
         ];
 
-        let sections = team_sections(&players, "self", None);
+        let sections = team_layout(&players, "self", None, false).sections;
         let allies = sections
             .iter()
             .find(|section| section.is_local)
@@ -2361,7 +2290,6 @@ mod tests {
             ..Default::default()
         };
 
-        assert!(rr_column_visible(&config));
         assert_eq!(
             format_rank_parts(player.current_rank, &config),
             ("IMM".to_string(), Some("II".to_string()))

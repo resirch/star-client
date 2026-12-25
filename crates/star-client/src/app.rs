@@ -375,7 +375,9 @@ pub async fn run_data_loop(
                     .await
                     .ok();
                 let mut state = app_state.write().await;
-                merge_or_swap_side_change(&mut state.players, players_data);
+                // Team IDs stay as Riot reports them; side colors come from the round
+                // count (see `AppState::sides_swapped`).
+                merge_match_players(&mut state.players, players_data);
                 if ctx.is_some() {
                     state.match_context = ctx;
                 }
@@ -1094,16 +1096,6 @@ fn merge_match_players(existing: &mut Vec<PlayerDisplayData>, refreshed: Vec<Pla
     existing.extend(missing_players);
 }
 
-/// Merges a refreshed roster after an in-game match ID change. Team IDs stay
-/// as Riot reports them; side colors come from the round count instead
-/// (see `AppState::sides_swapped`).
-fn merge_or_swap_side_change(
-    existing: &mut Vec<PlayerDisplayData>,
-    refreshed: Vec<PlayerDisplayData>,
-) {
-    merge_match_players(existing, refreshed);
-}
-
 fn same_player_roster(existing: &[PlayerDisplayData], refreshed: &[PlayerDisplayData]) -> bool {
     if existing.len() != refreshed.len() {
         return false;
@@ -1267,7 +1259,7 @@ async fn fetch_players_for_state(
 ) -> Result<Vec<PlayerDisplayData>> {
     match game_state {
         GameState::Pregame { match_id } => {
-            players::fetch_pregame_players(api, match_id, config).await
+            players::fetch_pregame_players(api, match_id).await
         }
         GameState::Ingame { match_id } => {
             players::fetch_coregame_players(api, match_id, config).await
@@ -1425,7 +1417,7 @@ async fn apply_party_lookups(
     party_finder: bool,
 ) {
     let skip_history_party_finder = players.len() > teams::STANDARD_LOBBY_SIZE
-        || teams::duo_party_group_count_for_roster(players) >= teams::MIN_DUO_PARTY_GROUPS_FOR_MULTI_TEAM;
+        || teams::duo_party_group_count(players) >= teams::MIN_DUO_PARTY_GROUPS_FOR_MULTI_TEAM;
 
     // Presence is authoritative for the local player's party, so apply it
     // first; the history finder then only has to infer everyone else.
@@ -1576,7 +1568,7 @@ mod tests {
     use super::{
         carry_over_enrichment, carry_over_existing_enrichment, carry_over_parties,
         carry_over_party, hydrate_player_history, is_ingame_match_id_change, merge_live_players,
-        merge_match_players, merge_or_swap_side_change, player_roster_is_subset,
+        merge_match_players, player_roster_is_subset,
         same_player_roster, should_fetch_initial_player_snapshot,
         presence_rounds_for_match, should_refresh_encounter_identity, stabilize_game_state,
         sync_current_match_history, WAITING_FOR_CLIENT_DEBOUNCE_POLLS,
@@ -1765,7 +1757,7 @@ mod tests {
             ..Default::default()
         }];
 
-        merge_or_swap_side_change(&mut existing, refreshed);
+        merge_match_players(&mut existing, refreshed);
 
         assert_eq!(existing.len(), 2);
         assert_eq!(existing[0].team_id, "Red");
@@ -2276,7 +2268,7 @@ mod tests {
         ];
 
         assert!(same_player_roster(&existing, &refreshed));
-        merge_or_swap_side_change(&mut existing, refreshed);
+        merge_match_players(&mut existing, refreshed);
 
         assert_eq!(existing[0].team_id, "Red");
         assert_eq!(existing[1].team_id, "Blue");
@@ -2301,7 +2293,7 @@ mod tests {
             },
         ];
 
-        merge_or_swap_side_change(&mut existing, Vec::new());
+        merge_match_players(&mut existing, Vec::new());
 
         assert_eq!(existing[0].team_id, "Blue");
         assert_eq!(existing[1].team_id, "Red");
@@ -2324,7 +2316,7 @@ mod tests {
             ..Default::default()
         }];
 
-        merge_or_swap_side_change(&mut existing, refreshed);
+        merge_match_players(&mut existing, refreshed);
 
         assert_eq!(existing[0].team_id, "Blue");
         assert!(existing[0].enriched);
