@@ -825,7 +825,7 @@ pub async fn run_data_loop(
         }
 
         // Phase 3: Re-enrich players that failed on previous attempts
-        if !match_id.is_empty() {
+        if !match_id.is_empty() && !api_guard.is_rate_limited() {
             let local_puuid = {
                 let state = app_state.read().await;
                 state.local_puuid.clone()
@@ -839,7 +839,7 @@ pub async fn run_data_loop(
                         .players
                         .iter()
                         .enumerate()
-                        .filter(|(_, p)| !p.enriched && !p.puuid.is_empty())
+                        .filter(|(_, p)| (!p.enriched || p.retry_stats) && !p.puuid.is_empty())
                         .map(|(i, p)| (i, p.puuid.clone()))
                         .collect()
                 }
@@ -1418,6 +1418,7 @@ fn carry_over_enrichment(player: &mut PlayerDisplayData, source: &PlayerDisplayD
     player.last_seen_agent_name = source.last_seen_agent_name.clone();
     player.last_seen_kd = source.last_seen_kd;
     player.enriched = source.enriched;
+    player.retry_stats = source.retry_stats;
 }
 
 fn carry_over_existing_enrichment(
