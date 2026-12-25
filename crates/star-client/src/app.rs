@@ -83,6 +83,8 @@ pub async fn run_data_loop(
     };
 
     let mut poll_interval = tokio::time::interval(std::time::Duration::from_secs(5));
+    // After a slow poll, wait again instead of catching up with back-to-back polls.
+    poll_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut waiting_for_client_polls = 0u8;
     let mut menu_detection_polls = 0u16;
     let mut last_detection_auth_refresh = None;
