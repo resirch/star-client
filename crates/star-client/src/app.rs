@@ -50,6 +50,7 @@ const MENU_DECISION_LOG_INTERVAL_POLLS: u16 = 6;
 const DETECTION_AUTH_REFRESH_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
 const PARTY_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const PARTY_PRESENCE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+const CATALOG_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl AppState {
     pub fn new(config: Config) -> Self {
@@ -86,6 +87,7 @@ pub async fn run_data_loop(
     let mut waiting_for_client_polls = 0u8;
     let mut menu_detection_polls = 0u16;
     let mut last_detection_auth_refresh = None;
+    let mut catalogs_tried_in = None;
     let mut selected_overlay_weapon = {
         let state = app_state.read().await;
         players::normalize_overlay_weapon(&state.config.overlay.weapon).to_string()
@@ -357,6 +359,14 @@ pub async fn run_data_loop(
                 );
             }
 
+            let shown_before = app_state.read().await.players.clone();
+            // Show names and agents now. The lookups below can take several seconds
+            // on a slow connection, and fill in the rest when they finish.
+            if new_state.is_in_match() && !players_data.is_empty() {
+                let mut state = app_state.write().await;
+                show_basic_players(&mut state, players_data.clone(), is_new_match);
+            }
+
             if new_state.is_in_match() && !players_data.is_empty() {
                 apply_party_lookups(&api_guard, &mut players_data, config.behavior.party_finder)
                     .await;
@@ -373,8 +383,7 @@ pub async fn run_data_loop(
             let existing_players_by_puuid: HashMap<String, PlayerDisplayData> = {
                 let state = app_state.read().await;
                 if state.last_match_id == match_id {
-                    state
-                        .players
+                    shown_before
                         .iter()
                         .cloned()
                         .map(|player| (player.puuid.clone(), player))
@@ -445,8 +454,7 @@ pub async fn run_data_loop(
             let previous_players_by_puuid: HashMap<String, PlayerDisplayData> = {
                 let state = app_state.read().await;
                 if state.last_match_id != match_id {
-                    state
-                        .players
+                    shown_before
                         .iter()
                         .cloned()
                         .map(|player| (player.puuid.clone(), player))
@@ -824,6 +832,15 @@ pub async fn run_data_loop(
             }
         }
 
+        // Load agent, map and skin names while there is time, so the player list
+        // doesn't wait for them. Does nothing once they are cached.
+        if matches!(new_state, GameState::Menu | GameState::Pregame { .. })
+            && catalogs_tried_in.as_ref() != Some(&new_state)
+        {
+            catalogs_tried_in = Some(new_state.clone());
+            let _ = tokio::time::timeout(CATALOG_TIMEOUT, api_guard.load_catalogs()).await;
+        }
+
         // Phase 3: Re-enrich players that failed on previous attempts
         if !match_id.is_empty() {
             let local_puuid = {
@@ -891,6 +908,20 @@ pub async fn run_data_loop(
                 }
             }
         }
+    }
+}
+
+/// Puts a freshly fetched roster on screen before the slower lookups finish.
+/// Leaves `last_match_id` alone, so an interrupted poll is started over.
+fn show_basic_players(
+    state: &mut AppState,
+    players: Vec<PlayerDisplayData>,
+    is_new_match: bool,
+) {
+    if is_new_match {
+        state.players = players;
+    } else {
+        merge_match_players(&mut state.players, players);
     }
 }
 
@@ -1463,10 +1494,38 @@ mod tests {
         presence_rounds_for_match, should_refresh_encounter_identity, stabilize_game_state,
         sync_current_match_history, WAITING_FOR_CLIENT_DEBOUNCE_POLLS,
     };
+    use super::{show_basic_players, AppState};
+    use crate::config::Config;
     use crate::game::history::{EncounterRecord, PlayerHistory};
     use crate::game::state::GameState;
     use crate::riot::types::{PlayerDisplayData, PrivatePresence};
     use std::collections::HashMap;
+
+    #[test]
+    fn basic_players_keep_known_ranks_in_the_same_match() {
+        let named = |puuid: &str| PlayerDisplayData {
+            puuid: puuid.into(),
+            game_name: puuid.into(),
+            ..Default::default()
+        };
+        let mut state = AppState::new(Config::default());
+        state.last_match_id = "previous".into();
+        state.players = vec![PlayerDisplayData {
+            rank_name: "Gold 1".into(),
+            enriched: true,
+            ..named("ally")
+        }];
+
+        show_basic_players(&mut state, vec![named("ally"), named("enemy")], false);
+        assert_eq!(state.players.len(), 2);
+        assert_eq!(state.players[0].rank_name, "Gold 1");
+        assert!(state.players[0].enriched);
+
+        show_basic_players(&mut state, vec![named("stranger")], true);
+        assert_eq!(state.players.len(), 1);
+        assert_eq!(state.players[0].puuid, "stranger");
+        assert_eq!(state.last_match_id, "previous");
+    }
 
     #[test]
     fn live_merge_updates_agent_name_without_dropping_enriched_fields() {

@@ -62,7 +62,6 @@ pub async fn fetch_pregame_players(
     if let Err(e) = api.fetch_agents().await {
         tracing::warn!("Failed to fetch agent data from valorant-api.com: {}", e);
     }
-    api.fetch_skin_levels().await.ok();
 
     let pregame_teams = pregame_match_teams(&pregame);
     let mut puuids: Vec<String> = Vec::new();
