@@ -296,4 +296,21 @@ earned_rr = false
 
         assert!(!config.columns.earned_rr);
     }
+
+    #[test]
+    fn missing_settings_use_the_defaults() {
+        let sections = "[overlay]\n[columns]\n[behavior]\n[features]\n[star]\n[discord]\n";
+
+        for toml in ["", sections] {
+            assert_eq!(toml::from_str::<Config>(toml).unwrap(), Config::default());
+        }
+    }
+
+    #[test]
+    fn loads_settings_saved_by_older_versions() {
+        let config: Config = toml::from_str("[overlay]\nhotkey = \"F3\"\nopacity = 0.85\n").unwrap();
+
+        assert_eq!(config.overlay.hotkey, "F3");
+        assert_eq!(config.overlay.weapon, "Vandal");
+    }
 }
