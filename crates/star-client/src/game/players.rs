@@ -59,6 +59,7 @@ pub async fn fetch_pregame_players(
 ) -> Result<Vec<PlayerDisplayData>> {
     tracing::debug!("Fetching pregame players for match_id={}", match_id);
     let pregame = api.get_pregame_match(match_id).await?;
+    api.enter_match(match_id);
     if let Err(e) = api.fetch_agents().await {
         tracing::warn!("Failed to fetch agent data from valorant-api.com: {}", e);
     }
@@ -77,7 +78,7 @@ pub async fn fetch_pregame_players(
         puuids.len(),
         pregame_teams.len()
     );
-    let names = api.get_names(&puuids).await.unwrap_or_default();
+    let names = api.get_names(&puuids).await;
     tracing::debug!("Pregame name service returned {} entries", names.len());
     let name_map: HashMap<String, &NameServiceEntry> =
         names.iter().map(|n| (n.subject.clone(), n)).collect();
@@ -129,6 +130,7 @@ pub async fn fetch_coregame_players(
 ) -> Result<Vec<PlayerDisplayData>> {
     tracing::debug!("Fetching coregame players for match_id={}", match_id);
     let coregame = api.get_coregame_match(match_id).await?;
+    api.enter_match(match_id);
     if let Err(e) = api.fetch_agents().await {
         tracing::warn!("Failed to fetch agent data from valorant-api.com: {}", e);
     }
@@ -136,12 +138,23 @@ pub async fn fetch_coregame_players(
 
     let puuids: Vec<String> = coregame.players.iter().map(|p| p.subject.clone()).collect();
     tracing::debug!("Coregame player puuids: {}", puuids.len());
-    let names = api.get_names(&puuids).await.unwrap_or_default();
+    let names = api.get_names(&puuids).await;
     tracing::debug!("Coregame name service returned {} entries", names.len());
     let name_map: HashMap<String, &NameServiceEntry> =
         names.iter().map(|n| (n.subject.clone(), n)).collect();
 
-    let loadouts = api.get_coregame_loadouts(match_id).await.ok();
+    // Players can swap agents in the Range, but the match keeps the agent
+    // they loaded in with, so prefer the loadout's agent there and ask for it
+    // on every poll.
+    let in_range = crate::game::match_data::is_range(
+        coregame.provisioning_flow.as_deref(),
+        coregame.map_i_d.as_deref(),
+    );
+    let loadouts = if in_range {
+        api.get_coregame_loadouts(match_id).await.ok()
+    } else {
+        api.get_match_loadouts(match_id, &puuids).await.ok()
+    };
     tracing::debug!("Coregame loadouts available: {}", loadouts.is_some());
 
     let loadout_map: HashMap<String, &PlayerLoadout> = loadouts
@@ -153,13 +166,6 @@ pub async fn fetch_coregame_players(
                 .collect()
         })
         .unwrap_or_default();
-
-    // Players can swap agents in the Range, but the match keeps the agent
-    // they loaded in with, so prefer the loadout's agent there.
-    let in_range = coregame
-        .provisioning_flow
-        .as_deref()
-        .is_some_and(crate::game::match_data::is_range_flow);
 
     let mut players = Vec::new();
     for p in &coregame.players {
@@ -452,9 +458,10 @@ fn local_presence_party_number(players: &[PlayerDisplayData], local_puuid: &str)
         .max(1)
 }
 
-pub async fn fetch_menu_party_players(api: &RiotApiClient) -> Result<Vec<PlayerDisplayData>> {
+pub async fn fetch_menu_party_players(api: &mut RiotApiClient) -> Result<Vec<PlayerDisplayData>> {
     let presences = api.get_valorant_presences().await.unwrap_or_default();
-    let local_puuid = api.puuid();
+    let local_puuid = api.puuid().to_string();
+    let local_puuid = local_puuid.as_str();
     let local_presence = presences
         .iter()
         .find(|(puuid, _)| puuid == local_puuid)
@@ -477,7 +484,7 @@ pub async fn fetch_menu_party_players(api: &RiotApiClient) -> Result<Vec<PlayerD
         );
     }
 
-    let names = api.get_names(&party_puuids).await.unwrap_or_default();
+    let names = api.get_names(&party_puuids).await;
     let name_map: HashMap<String, &NameServiceEntry> = names
         .iter()
         .map(|name| (name.subject.clone(), name))
