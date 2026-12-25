@@ -18,126 +18,74 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct OverlayConfig {
-    #[serde(default = "default_hotkey")]
     pub hotkey: String,
-    #[serde(default = "default_weapon")]
     pub weapon: String,
-    #[serde(default = "default_opacity")]
-    pub opacity: f32,
-    #[serde(default = "bool_true")]
     pub truncate_skins: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ColumnConfig {
-    #[serde(default = "bool_true")]
     pub skin: bool,
-    #[serde(default = "bool_true")]
     pub rr: bool,
-    #[serde(default = "bool_true", alias = "recent_results")]
+    #[serde(alias = "recent_results")]
     pub earned_rr: bool,
-    #[serde(default = "bool_true")]
     pub peak_rank: bool,
-    #[serde(default = "bool_true")]
     pub previous_rank: bool,
-    #[serde(default = "bool_true")]
     pub leaderboard: bool,
-    #[serde(default = "bool_true")]
     pub headshot_percent: bool,
-    #[serde(default = "bool_true")]
     pub winrate: bool,
-    #[serde(default = "bool_true")]
     pub kd: bool,
-    #[serde(default = "bool_true")]
     pub level: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct BehaviorConfig {
-    #[serde(default = "bool_true")]
     pub auto_show_pregame: bool,
-    #[serde(default = "bool_true")]
     pub auto_hide_ingame: bool,
-    #[serde(default = "bool_true")]
     pub party_finder: bool,
-    #[serde(default = "bool_true")]
     pub discord_rpc: bool,
-    #[serde(default = "bool_true")]
     pub auto_check_updates: bool,
-    #[serde(default = "bool_false")]
     pub launch_without_terminal: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FeatureConfig {
-    #[serde(default = "bool_true")]
     pub last_played: bool,
-    #[serde(default = "bool_false")]
     pub server_id: bool,
-    #[serde(default = "bool_true")]
     pub truncate_names: bool,
-    #[serde(default = "bool_true")]
     pub truncate_ranks: bool,
-    #[serde(default = "bool_true")]
     pub roman_numerals: bool,
 }
 
 /// What the Discord Rich Presence shows. The master switch is
 /// `behavior.discord_rpc`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DiscordConfig {
-    #[serde(default = "bool_true")]
     pub show_map_image: bool,
-    #[serde(default = "bool_true")]
     pub show_mode: bool,
-    #[serde(default = "bool_true")]
     pub show_map_name: bool,
-    #[serde(default = "bool_true")]
     pub show_score: bool,
-    #[serde(default = "bool_true")]
     pub show_rank: bool,
-    #[serde(default = "bool_true")]
     pub show_rr: bool,
-    #[serde(default = "bool_true")]
     pub show_agent: bool,
-    #[serde(default = "bool_true")]
     pub show_party_size: bool,
-    #[serde(default = "bool_true")]
     pub show_queue_status: bool,
-    #[serde(default = "bool_true")]
     pub show_account_level: bool,
-    #[serde(default = "bool_true")]
     pub show_elapsed_time: bool,
-    #[serde(default = "bool_true")]
     pub show_profile_button: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct StarConfig {
-    #[serde(default = "bool_true")]
     pub enabled: bool,
-    #[serde(default = "default_backend_url")]
     pub backend_url: String,
-}
-
-fn bool_true() -> bool {
-    true
-}
-fn bool_false() -> bool {
-    false
-}
-fn default_hotkey() -> String {
-    "F2".into()
-}
-fn default_weapon() -> String {
-    "Vandal".into()
-}
-fn default_opacity() -> f32 {
-    0.85
-}
-fn default_backend_url() -> String {
-    "https://star-client.fly.dev".into()
 }
 
 impl Default for Config {
@@ -150,9 +98,8 @@ impl Default for Config {
 impl Default for OverlayConfig {
     fn default() -> Self {
         Self {
-            hotkey: default_hotkey(),
-            weapon: default_weapon(),
-            opacity: default_opacity(),
+            hotkey: "F2".into(),
+            weapon: "Vandal".into(),
             truncate_skins: true,
         }
     }
@@ -223,7 +170,7 @@ impl Default for StarConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            backend_url: default_backend_url(),
+            backend_url: "https://star-client.fly.dev".into(),
         }
     }
 }
@@ -295,5 +242,22 @@ earned_rr = false
         .unwrap();
 
         assert!(!config.columns.earned_rr);
+    }
+
+    #[test]
+    fn missing_settings_use_the_defaults() {
+        let sections = "[overlay]\n[columns]\n[behavior]\n[features]\n[star]\n[discord]\n";
+
+        for toml in ["", sections] {
+            assert_eq!(toml::from_str::<Config>(toml).unwrap(), Config::default());
+        }
+    }
+
+    #[test]
+    fn loads_settings_saved_by_older_versions() {
+        let config: Config = toml::from_str("[overlay]\nhotkey = \"F3\"\nopacity = 0.85\n").unwrap();
+
+        assert_eq!(config.overlay.hotkey, "F3");
+        assert_eq!(config.overlay.weapon, "Vandal");
     }
 }

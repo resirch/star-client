@@ -778,10 +778,6 @@ impl RiotApiClient {
                     self.skin_cache.insert(
                         level.uuid.to_lowercase(),
                         SkinLevelInfo {
-                            display_name: level
-                                .display_name
-                                .clone()
-                                .unwrap_or_else(|| skin.display_name.clone()),
                             skin_name: skin.display_name.clone(),
                             level: index + 1,
                             total_levels,
@@ -792,13 +788,6 @@ impl RiotApiClient {
             }
         }
         Ok(())
-    }
-
-    pub fn get_skin_name(&self, uuid: &str) -> String {
-        self.skin_cache
-            .get(&uuid.to_lowercase())
-            .map(|skin| skin.display_name.clone())
-            .unwrap_or_else(|| "Unknown".into())
     }
 
     pub fn get_skin_level_info(&self, uuid: &str) -> Option<&SkinLevelInfo> {

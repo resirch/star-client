@@ -13,6 +13,18 @@ pub struct EncounterRecord {
     pub last_match_kd: Option<f64>,
 }
 
+/// Columns that databases from older releases may not have yet.
+const ADDED_COLUMNS: [&str; 8] = [
+    "last_match_kd REAL",
+    "last_match_id TEXT NOT NULL DEFAULT ''",
+    "previous_last_seen TEXT",
+    "map_name TEXT NOT NULL DEFAULT ''",
+    "agent_name TEXT NOT NULL DEFAULT ''",
+    "previous_map_name TEXT",
+    "previous_agent_name TEXT",
+    "confirmed INTEGER NOT NULL DEFAULT 1",
+];
+
 pub struct PlayerHistory {
     conn: Connection,
 }
@@ -41,14 +53,9 @@ impl PlayerHistory {
                 PRIMARY KEY (puuid)
             );",
         )?;
-        ensure_last_match_kd_column(&conn)?;
-        ensure_last_match_id_column(&conn)?;
-        ensure_previous_last_seen_column(&conn)?;
-        ensure_map_name_column(&conn)?;
-        ensure_agent_name_column(&conn)?;
-        ensure_previous_map_name_column(&conn)?;
-        ensure_previous_agent_name_column(&conn)?;
-        ensure_confirmed_column(&conn)?;
+        for column in ADDED_COLUMNS {
+            ensure_encounter_column(&conn, column)?;
+        }
 
         Ok(Self { conn })
     }
@@ -226,61 +233,8 @@ impl PlayerHistory {
     }
 }
 
-fn ensure_last_match_kd_column(conn: &Connection) -> Result<()> {
-    ensure_encounter_column(conn, "ALTER TABLE encounters ADD COLUMN last_match_kd REAL")
-}
-
-fn ensure_last_match_id_column(conn: &Connection) -> Result<()> {
-    ensure_encounter_column(
-        conn,
-        "ALTER TABLE encounters ADD COLUMN last_match_id TEXT NOT NULL DEFAULT ''",
-    )
-}
-
-fn ensure_previous_last_seen_column(conn: &Connection) -> Result<()> {
-    ensure_encounter_column(
-        conn,
-        "ALTER TABLE encounters ADD COLUMN previous_last_seen TEXT",
-    )
-}
-
-fn ensure_map_name_column(conn: &Connection) -> Result<()> {
-    ensure_encounter_column(
-        conn,
-        "ALTER TABLE encounters ADD COLUMN map_name TEXT NOT NULL DEFAULT ''",
-    )
-}
-
-fn ensure_agent_name_column(conn: &Connection) -> Result<()> {
-    ensure_encounter_column(
-        conn,
-        "ALTER TABLE encounters ADD COLUMN agent_name TEXT NOT NULL DEFAULT ''",
-    )
-}
-
-fn ensure_previous_map_name_column(conn: &Connection) -> Result<()> {
-    ensure_encounter_column(
-        conn,
-        "ALTER TABLE encounters ADD COLUMN previous_map_name TEXT",
-    )
-}
-
-fn ensure_previous_agent_name_column(conn: &Connection) -> Result<()> {
-    ensure_encounter_column(
-        conn,
-        "ALTER TABLE encounters ADD COLUMN previous_agent_name TEXT",
-    )
-}
-
-fn ensure_confirmed_column(conn: &Connection) -> Result<()> {
-    ensure_encounter_column(
-        conn,
-        "ALTER TABLE encounters ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 1",
-    )
-}
-
-fn ensure_encounter_column(conn: &Connection, sql: &str) -> Result<()> {
-    match conn.execute(sql, []) {
+fn ensure_encounter_column(conn: &Connection, column: &str) -> Result<()> {
+    match conn.execute(&format!("ALTER TABLE encounters ADD COLUMN {column}"), []) {
         Ok(_) => Ok(()),
         Err(err) if err.to_string().contains("duplicate column name") => Ok(()),
         Err(err) => Err(err.into()),
@@ -457,5 +411,39 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    #[test]
+    fn opens_a_database_from_the_first_release() {
+        let data_dir =
+            std::env::temp_dir().join(format!("star-client-history-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        rusqlite::Connection::open(data_dir.join("history.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE encounters (
+                    puuid TEXT NOT NULL,
+                    game_name TEXT NOT NULL DEFAULT '',
+                    tag_line TEXT NOT NULL DEFAULT '',
+                    times_seen INTEGER NOT NULL DEFAULT 1,
+                    last_seen TEXT NOT NULL DEFAULT (datetime('now')),
+                    PRIMARY KEY (puuid)
+                );
+                INSERT INTO encounters (puuid, game_name, times_seen) VALUES ('p', 'Old', 4);",
+            )
+            .unwrap();
+
+        let history = PlayerHistory::open(&data_dir).unwrap();
+        let old = history.encounter("p", "new-match").unwrap();
+        assert_eq!((old.game_name.as_str(), old.times_seen), ("Old", 4));
+
+        history
+            .record_encounter("p", "new-match", "Old", "TAG", "Bind", "Sova", true, Some(1.5), true)
+            .unwrap();
+        let updated = history.encounter("p", "another-match").unwrap();
+        assert_eq!((updated.times_seen, updated.last_map_name.as_str()), (5, "Bind"));
+        assert_eq!(updated.last_match_kd, Some(1.5));
+
+        std::fs::remove_dir_all(data_dir).ok();
     }
 }
