@@ -646,6 +646,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn does_not_invent_duo_pairs_in_large_lobby_without_roster() {
         let mut players = Vec::new();
         for i in 0..12 {
