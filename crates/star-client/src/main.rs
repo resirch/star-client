@@ -522,15 +522,7 @@ fn run_overlay(
                     &self.app_state,
                     &self.quit_flag,
                     &mut self.settings_state,
-                    &mut self.settings_open,
                 );
-
-                if !self.settings_open {
-                    restore_overlay_window(glfw_backend);
-                    self.settings_window_active = false;
-                    self.shown = false;
-                    self.settings_state.clear();
-                }
 
                 egui_context.request_repaint_after(OVERLAY_POLL_INTERVAL);
                 return;
