@@ -358,8 +358,13 @@ pub async fn run_data_loop(
             }
 
             if new_state.is_in_match() && !players_data.is_empty() {
-                apply_party_lookups(&api_guard, &mut players_data, config.behavior.party_finder)
-                    .await;
+                apply_party_lookups(
+                    &api_guard,
+                    &match_id,
+                    &mut players_data,
+                    config.behavior.party_finder,
+                )
+                .await;
             }
 
             if config.star.enabled {
@@ -730,6 +735,7 @@ pub async fn run_data_loop(
             if !refreshed_players.is_empty() {
                 apply_party_lookups(
                     &api_guard,
+                    match_id,
                     &mut refreshed_players,
                     config.behavior.party_finder,
                 )
@@ -781,6 +787,7 @@ pub async fn run_data_loop(
                 }
                 apply_party_lookups(
                     &api_guard,
+                    match_id,
                     &mut refreshed_players,
                     config.behavior.party_finder,
                 )
@@ -1307,6 +1314,7 @@ fn is_ingame_match_id_change(previous_state: &GameState, new_state: &GameState) 
 
 async fn apply_party_lookups(
     api: &RiotApiClient,
+    match_id: &str,
     players: &mut [PlayerDisplayData],
     party_finder: bool,
 ) {
@@ -1327,9 +1335,12 @@ async fn apply_party_lookups(
 
     if party_finder
         && !skip_history_party_finder
-        && tokio::time::timeout(PARTY_LOOKUP_TIMEOUT, party::detect_parties(api, players))
-            .await
-            .is_err()
+        && tokio::time::timeout(
+            PARTY_LOOKUP_TIMEOUT,
+            party::detect_parties(api, match_id, players),
+        )
+        .await
+        .is_err()
     {
         tracing::warn!("Party history lookup timed out; showing roster without it");
     }
