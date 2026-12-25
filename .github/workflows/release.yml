@@ -61,3 +61,17 @@ jobs:
           path: |
             dist/star-client-setup.exe
             dist/star-client-portable.exe
+
+  test:
+    name: Run tests (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-tests
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Run tests
+        run: cargo test --workspace
