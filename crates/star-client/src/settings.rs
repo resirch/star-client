@@ -287,8 +287,6 @@ pub fn render(
 }
 
 fn configure_visuals(ctx: &egui::Context) {
-    theme::configure_fonts(ctx);
-
     let mut visuals = egui::Visuals::dark();
     let flat = egui::Rounding::ZERO;
     visuals.panel_fill = theme::BG_COLOR;
