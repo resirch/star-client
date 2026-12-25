@@ -107,11 +107,7 @@ fn roster_party_id(player: &PlayerDisplayData) -> &str {
     }
 }
 
-pub fn duo_party_group_count_for_roster(players: &[PlayerDisplayData]) -> usize {
-    duo_party_group_count(players)
-}
-
-fn duo_party_group_count(players: &[PlayerDisplayData]) -> usize {
+pub fn duo_party_group_count(players: &[PlayerDisplayData]) -> usize {
     let mut counts: HashMap<&str, usize> = HashMap::new();
     for player in players {
         let party_id = roster_party_id(player);
@@ -363,14 +359,6 @@ pub fn team_layout<'a>(
     }
 }
 
-pub fn team_sections<'a>(
-    players: &'a [PlayerDisplayData],
-    local_puuid: &str,
-    ctx: Option<&MatchContext>,
-) -> Vec<TeamSection<'a>> {
-    team_layout(players, local_puuid, ctx, false).sections
-}
-
 fn shared_side<'a>(mut players: impl Iterator<Item = &'a PlayerDisplayData>) -> &'a str {
     let Some(first) = players.next() else {
         return "";
@@ -602,7 +590,7 @@ mod tests {
         ];
 
         let ctx = gauntlet_context();
-        let sections = team_sections(&players, "self", Some(&ctx));
+        let sections = team_layout(&players, "self", Some(&ctx), false).sections;
         assert_eq!(sections.len(), 8);
         assert_eq!(sections[0].heading, "YOUR TEAM");
         assert_eq!(sections[0].players.len(), 2);
@@ -793,7 +781,7 @@ mod tests {
     #[test]
     fn section_side_follows_players_and_is_empty_when_mixed() {
         let players = vec![player("self", "Blue"), player("enemy", "Red")];
-        let sections = team_sections(&players, "self", None);
+        let sections = team_layout(&players, "self", None, false).sections;
         assert_eq!(sections[0].side, "Blue");
         assert_eq!(sections[1].side, "Red");
 

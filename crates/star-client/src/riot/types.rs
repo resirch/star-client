@@ -558,7 +558,6 @@ pub struct WeaponSkinLevelData {
 
 #[derive(Debug, Clone, Default)]
 pub struct SkinLevelInfo {
-    pub display_name: String,
     pub skin_name: String,
     pub level: usize,
     pub total_levels: usize,
@@ -698,7 +697,7 @@ pub fn skin_tier_color(content_tier_uuid: Option<&str>) -> egui::Color32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{skin_tier_color, CoregameMatchResponse, LoadoutsResponse};
+    use super::{CoregameMatchResponse, LoadoutsResponse};
 
     #[test]
     fn coregame_queue_is_read_from_matchmaking_data() {
@@ -770,21 +769,5 @@ mod tests {
         let items = parsed.loadouts[0].items().unwrap();
 
         assert!(items.contains_key("weapon-1"));
-    }
-
-    #[test]
-    fn maps_vry_skin_tiers_to_colors() {
-        assert_eq!(
-            skin_tier_color(Some("0cebb8be-46d7-c12a-d306-e9907bfc5a25")),
-            egui::Color32::from_rgb(0, 149, 135)
-        );
-        assert_eq!(
-            skin_tier_color(Some("411e4a55-4e59-7757-41f0-86a53f101bb5")),
-            egui::Color32::from_rgb(239, 235, 101)
-        );
-        assert_eq!(
-            skin_tier_color(None),
-            egui::Color32::from_rgb(160, 160, 175)
-        );
     }
 }

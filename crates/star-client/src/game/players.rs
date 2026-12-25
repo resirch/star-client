@@ -60,7 +60,6 @@ pub fn build_season_lookup(content: &ContentResponse) -> SeasonLookup {
 pub async fn fetch_pregame_players(
     api: &mut RiotApiClient,
     match_id: &str,
-    _config: &Config,
 ) -> Result<Vec<PlayerDisplayData>> {
     tracing::debug!("Fetching pregame players for match_id={}", match_id);
     let pregame = api.get_pregame_match(match_id).await?;
@@ -1072,15 +1071,6 @@ fn extract_weapon_skin(
                                     color: skin.color,
                                 };
                             }
-
-                            let name = api.get_skin_name(id);
-                            if name != "Unknown" {
-                                return EquippedSkin {
-                                    name,
-                                    color: skin_tier_color(None),
-                                    ..Default::default()
-                                };
-                            }
                         }
                     }
                 }
@@ -1116,7 +1106,7 @@ pub fn overlay_weapon_uuid(weapon_name: &str) -> &'static str {
     }
 }
 
-fn standard_skin_name(weapon_name: &str) -> String {
+pub fn standard_skin_name(weapon_name: &str) -> String {
     let weapon_name = weapon_name.trim();
     if weapon_name.is_empty() {
         "Standard".to_string()

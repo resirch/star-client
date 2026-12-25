@@ -38,7 +38,6 @@ pub fn render(
     app_state: &Arc<RwLock<AppState>>,
     quit_flag: &Arc<AtomicBool>,
     settings_state: &mut SettingsState,
-    _open: &mut bool,
 ) {
     configure_visuals(ctx);
 
