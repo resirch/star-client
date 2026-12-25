@@ -549,6 +549,12 @@ pub async fn enrich_player(
     current_season: &Option<String>,
     season_lookup: &SeasonLookup,
 ) {
+    if api.is_rate_limited() {
+        player.retry_stats = true;
+        return;
+    }
+    let last_limit = api.rate_limited_until();
+
     let puuid = player.puuid.clone();
     let short_id = &puuid[..8.min(puuid.len())];
     tracing::debug!(
@@ -605,7 +611,8 @@ pub async fn enrich_player(
         }
     };
 
-    player.enriched = mmr_ok || comp_ok;
+    player.enriched |= mmr_ok || comp_ok;
+    player.retry_stats = api.rate_limited_until() != last_limit;
 }
 
 fn extract_rank_data(
