@@ -369,10 +369,6 @@ pub async fn run_data_loop(
                 .await;
             }
 
-            if config.star.enabled {
-                presence::mark_star_users(&star_client, &mut players_data).await;
-            }
-
             let local_puuid = {
                 let state = app_state.read().await;
                 state.local_puuid.clone()
@@ -514,6 +510,11 @@ pub async fn run_data_loop(
                 }
             }
 
+            let roster_puuids: Vec<String> = players_data
+                .iter()
+                .map(|player| player.puuid.clone())
+                .collect();
+
             // Show basic info immediately
             {
                 let mut state = app_state.write().await;
@@ -530,6 +531,10 @@ pub async fn run_data_loop(
                 state.players = players_data;
                 state.match_context = ctx;
                 state.last_match_id = match_id.clone();
+            }
+
+            if config.star.enabled {
+                presence::mark_star_users(&app_state, &star_client, roster_puuids);
             }
 
             let player_count = {
@@ -618,6 +623,8 @@ pub async fn run_data_loop(
                             continue;
                         }
 
+                        // The star lookup may have answered while this player was enriched.
+                        player.is_star_user = state.players[i].is_star_user;
                         state.players[i] = player;
                         if let Some(history) = &history {
                             if state.players[i].puuid != local_puuid && state.players[i].enriched {
@@ -643,13 +650,9 @@ pub async fn run_data_loop(
                 }
             }
         } else if matches!(new_state, GameState::Menu) {
-            let mut refreshed_players =
+            let refreshed_players =
                 fetch_players_for_state_with_reauth(&mut api_guard, &new_state, &config).await;
             if !refreshed_players.is_empty() {
-                if config.star.enabled {
-                    presence::mark_star_users(&star_client, &mut refreshed_players).await;
-                }
-
                 let new_player_puuids: Vec<String> = {
                     let state = app_state.read().await;
                     refreshed_players
@@ -672,6 +675,14 @@ pub async fn run_data_loop(
                     }
                 }
                 drop(state);
+
+                if config.star.enabled {
+                    presence::mark_star_users(
+                        &app_state,
+                        &star_client,
+                        new_player_puuids.clone(),
+                    );
+                }
 
                 if !new_player_puuids.is_empty() {
                     tracing::debug!(
@@ -713,6 +724,7 @@ pub async fn run_data_loop(
                             .iter_mut()
                             .find(|existing| existing.puuid == player.puuid)
                         {
+                            player.is_star_user = existing.is_star_user;
                             *existing = player;
                         }
 
@@ -883,6 +895,7 @@ pub async fn run_data_loop(
 
                     let mut state = app_state.write().await;
                     if *idx < state.players.len() && state.players[*idx].puuid == *puuid {
+                        player.is_star_user = state.players[*idx].is_star_user;
                         state.players[*idx] = player;
                         if let Some(history) = &history {
                             if state.players[*idx].puuid != local_puuid
