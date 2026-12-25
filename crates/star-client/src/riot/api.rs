@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 const RIOT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const NAME_CACHE_TTL: Duration = Duration::from_secs(600);
 
 #[derive(Clone)]
 pub struct RiotApiClient {
@@ -20,6 +21,9 @@ pub struct RiotApiClient {
     map_cache_fetched_at: Option<Instant>,
     unknown_map_ids: HashSet<String>,
     skin_cache: HashMap<String, SkinLevelInfo>,
+    current_match_id: String,
+    name_cache: HashMap<String, (Instant, NameServiceEntry)>,
+    loadouts_cache: Option<LoadoutsResponse>,
 }
 
 impl RiotApiClient {
@@ -42,6 +46,9 @@ impl RiotApiClient {
             map_cache_fetched_at: None,
             unknown_map_ids: HashSet::new(),
             skin_cache: HashMap::new(),
+            current_match_id: String::new(),
+            name_cache: HashMap::new(),
+            loadouts_cache: None,
         })
     }
 
@@ -66,6 +73,10 @@ impl RiotApiClient {
             || self.auth.shard != next_auth.shard;
 
         if changed {
+            if self.auth.puuid != next_auth.puuid || self.auth.shard != next_auth.shard {
+                self.name_cache.clear();
+                self.loadouts_cache = None;
+            }
             self.auth = next_auth;
             self.content_cache = None;
         }
@@ -309,7 +320,57 @@ impl RiotApiClient {
 
     // --- Name Service ---
 
-    pub async fn get_names(&self, puuids: &[String]) -> Result<Vec<NameServiceEntry>> {
+    /// Forgets the names and loadouts of the previous match.
+    pub fn enter_match(&mut self, match_id: &str) {
+        if self.current_match_id != match_id {
+            self.current_match_id = match_id.to_string();
+            self.name_cache.clear();
+            self.loadouts_cache = None;
+        }
+    }
+
+    /// Names for `puuids`, asking Riot only for the ones not seen recently.
+    pub async fn get_names(&mut self, puuids: &[String]) -> Vec<NameServiceEntry> {
+        self.name_cache
+            .retain(|_, (fetched_at, _)| fetched_at.elapsed() < NAME_CACHE_TTL);
+        let (cached, missing): (Vec<_>, Vec<_>) = puuids
+            .iter()
+            .cloned()
+            .partition(|puuid| self.name_cache.contains_key(puuid));
+        if !missing.is_empty() {
+            let fetched = self.fetch_names(&missing).await.unwrap_or_default();
+            return self.merge_names(&cached, fetched);
+        }
+        self.merge_names(&cached, Vec::new())
+    }
+
+    /// Adds the cached names to the fetched ones. Blank names are not cached,
+    /// because Riot can fill them in later.
+    fn merge_names(
+        &mut self,
+        cached: &[String],
+        fetched: Vec<NameServiceEntry>,
+    ) -> Vec<NameServiceEntry> {
+        let mut names: Vec<NameServiceEntry> = cached
+            .iter()
+            .filter_map(|puuid| self.name_cache.get(puuid))
+            .map(|(_, entry)| entry.clone())
+            .collect();
+        for entry in &fetched {
+            if entry
+                .game_name
+                .as_deref()
+                .is_some_and(|name| !name.is_empty())
+            {
+                self.name_cache
+                    .insert(entry.subject.clone(), (Instant::now(), entry.clone()));
+            }
+        }
+        names.extend(fetched);
+        names
+    }
+
+    async fn fetch_names(&self, puuids: &[String]) -> Result<Vec<NameServiceEntry>> {
         let url = endpoints::name_service(&self.auth);
         let resp = self
             .http
@@ -395,6 +456,23 @@ impl RiotApiClient {
             .json()
             .await?;
         Ok(resp)
+    }
+
+    /// Loadouts stay the same for a whole match, so Riot is only asked again
+    /// while one of `puuids` has none.
+    pub async fn get_match_loadouts(
+        &mut self,
+        match_id: &str,
+        puuids: &[String],
+    ) -> Result<LoadoutsResponse> {
+        if let Some(cached) = &self.loadouts_cache {
+            if has_every_loadout(cached, puuids) {
+                return Ok(cached.clone());
+            }
+        }
+        let loadouts = self.get_coregame_loadouts(match_id).await?;
+        self.loadouts_cache = Some(loadouts.clone());
+        Ok(loadouts)
     }
 
     pub async fn get_coregame_loadouts(&self, match_id: &str) -> Result<LoadoutsResponse> {
@@ -692,4 +770,85 @@ fn decode_private_presence(encoded: Option<&str>) -> Option<PrivatePresence> {
         base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded).ok()?;
     let json: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
     Some(PrivatePresence::from_json(&json))
+}
+
+fn has_every_loadout(loadouts: &LoadoutsResponse, puuids: &[String]) -> bool {
+    puuids.iter().all(|puuid| {
+        loadouts.loadouts.iter().any(|loadout| {
+            loadout.subject == *puuid && loadout.items().is_some_and(|items| !items.is_empty())
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn client() -> RiotApiClient {
+        RiotApiClient::new(RiotAuth {
+            puuid: "local".into(),
+            lockfile: LockfileData {
+                port: 0,
+                password: String::new(),
+                protocol: "https".into(),
+            },
+            access_token: String::new(),
+            entitlements_token: String::new(),
+            region: "na".into(),
+            shard: "na".into(),
+        })
+        .unwrap()
+    }
+
+    fn name(subject: &str, game_name: &str) -> NameServiceEntry {
+        serde_json::from_value(serde_json::json!({
+            "Subject": subject,
+            "GameName": game_name,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn blank_names_are_asked_for_again() {
+        let mut api = client();
+        api.merge_names(&[], vec![name("a", "Alice"), name("b", "")]);
+
+        assert!(api.name_cache.contains_key("a"));
+        assert!(!api.name_cache.contains_key("b"));
+        let names = api.merge_names(&["a".into()], vec![name("b", "Bob")]);
+        assert_eq!(names.len(), 2);
+    }
+
+    #[test]
+    fn a_new_match_forgets_names_and_loadouts() {
+        let mut api = client();
+        api.enter_match("one");
+        api.merge_names(&[], vec![name("a", "Alice")]);
+        api.loadouts_cache = Some(LoadoutsResponse {
+            loadouts: Vec::new(),
+        });
+
+        api.enter_match("one");
+        assert_eq!(api.name_cache.len(), 1);
+        assert!(api.loadouts_cache.is_some());
+
+        api.enter_match("two");
+        assert!(api.name_cache.is_empty());
+        assert!(api.loadouts_cache.is_none());
+    }
+
+    #[test]
+    fn loadouts_are_reused_only_when_they_cover_the_roster() {
+        let loadouts: LoadoutsResponse = serde_json::from_value(serde_json::json!({
+            "Loadouts": [
+                { "Subject": "a", "Loadout": { "Items": { "gun": {} } } },
+                { "Subject": "b", "Loadout": { "Items": {} } },
+            ]
+        }))
+        .unwrap();
+
+        assert!(has_every_loadout(&loadouts, &["a".into()]));
+        assert!(!has_every_loadout(&loadouts, &["a".into(), "b".into()]));
+        assert!(!has_every_loadout(&loadouts, &["late".into()]));
+    }
 }
