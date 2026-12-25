@@ -232,9 +232,14 @@ async fn run_background_loop(
 
         let star_client = Arc::new(StarClient::new(&config.star.backend_url));
         if config.star.enabled {
-            if let Err(e) = star_client.register(&riot_auth.puuid).await {
-                tracing::warn!("Star registration failed (backend may be offline): {}", e);
-            }
+            // Don't wait for the backend: the overlay works without it.
+            let star = Arc::clone(&star_client);
+            let puuid = riot_auth.puuid.clone();
+            tokio::spawn(async move {
+                if let Err(e) = star.register(&puuid).await {
+                    tracing::warn!("Star registration failed (backend may be offline): {}", e);
+                }
+            });
             star_client.start_heartbeat_loop();
         }
 
