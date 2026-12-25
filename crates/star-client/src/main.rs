@@ -172,9 +172,13 @@ async fn run_background_loop(
     config: Config,
     quit_flag: Arc<AtomicBool>,
 ) {
-    if let Err(error) = updater::maybe_prompt_for_update(&app_state).await {
-        tracing::warn!("Auto update check failed: {}", error);
-    }
+    // In its own task: a slow GitHub or an unanswered prompt must not delay the overlay.
+    let app_state_update = Arc::clone(&app_state);
+    tokio::spawn(async move {
+        if let Err(error) = updater::maybe_prompt_for_update(&app_state_update).await {
+            tracing::warn!("Auto update check failed: {}", error);
+        }
+    });
 
     tokio::spawn(discord::rpc::run(
         Arc::clone(&app_state),
