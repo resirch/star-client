@@ -19,7 +19,9 @@ pub struct RiotApiClient {
     map_splash_cache: HashMap<String, String>,
     map_cache_fetched_at: Option<Instant>,
     unknown_map_ids: HashSet<String>,
+    /// Skin levels of `skin_cache_weapon` only, the weapon the overlay shows.
     skin_cache: HashMap<String, SkinLevelInfo>,
+    skin_cache_weapon: &'static str,
 }
 
 impl RiotApiClient {
@@ -42,6 +44,7 @@ impl RiotApiClient {
             map_cache_fetched_at: None,
             unknown_map_ids: HashSet::new(),
             skin_cache: HashMap::new(),
+            skin_cache_weapon: "",
         })
     }
 
@@ -638,36 +641,36 @@ impl RiotApiClient {
         Ok(())
     }
 
-    pub async fn fetch_skin_levels(&mut self) -> Result<()> {
-        if !self.skin_cache.is_empty() {
+    pub async fn fetch_skin_levels(&mut self, weapon_uuid: &'static str) -> Result<()> {
+        if self.skin_cache_weapon == weapon_uuid && !self.skin_cache.is_empty() {
             return Ok(());
         }
-        let resp: ValorantApiResponse<Vec<WeaponData>> = self
+        let resp: ValorantApiResponse<WeaponData> = self
             .http
-            .get("https://valorant-api.com/v1/weapons")
+            .get(format!("https://valorant-api.com/v1/weapons/{weapon_uuid}"))
             .send()
             .await?
             .json()
             .await?;
-        if let Some(weapons) = resp.data {
-            for weapon in weapons {
-                for skin in weapon.skins {
-                    let total_levels = skin.levels.len().max(1);
-                    for (index, level) in skin.levels.iter().enumerate() {
-                        self.skin_cache.insert(
-                            level.uuid.to_lowercase(),
-                            SkinLevelInfo {
-                                display_name: level
-                                    .display_name
-                                    .clone()
-                                    .unwrap_or_else(|| skin.display_name.clone()),
-                                skin_name: skin.display_name.clone(),
-                                level: index + 1,
-                                total_levels,
-                                color: skin_tier_color(skin.content_tier_uuid.as_deref()),
-                            },
-                        );
-                    }
+        if let Some(weapon) = resp.data {
+            self.skin_cache.clear();
+            self.skin_cache_weapon = weapon_uuid;
+            for skin in weapon.skins {
+                let total_levels = skin.levels.len().max(1);
+                for (index, level) in skin.levels.iter().enumerate() {
+                    self.skin_cache.insert(
+                        level.uuid.to_lowercase(),
+                        SkinLevelInfo {
+                            display_name: level
+                                .display_name
+                                .clone()
+                                .unwrap_or_else(|| skin.display_name.clone()),
+                            skin_name: skin.display_name.clone(),
+                            level: index + 1,
+                            total_levels,
+                            color: skin_tier_color(skin.content_tier_uuid.as_deref()),
+                        },
+                    );
                 }
             }
         }
