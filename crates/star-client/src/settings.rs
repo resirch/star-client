@@ -53,7 +53,6 @@ pub fn render(
     handle_hotkey_recording(ctx, settings_state);
 
     if let Some(baseline) = settings_state.baseline.clone() {
-        settings_state.draft.star.enabled = true;
         let dirty = settings_state.draft != baseline;
         let mut reset_requested = false;
         let mut save_requested = false;
@@ -387,14 +386,12 @@ fn handle_hotkey_recording(ctx: &egui::Context, settings_state: &mut SettingsSta
 
 fn settings_config(mut config: Config) -> Config {
     normalize_config_selections(&mut config);
-    config.star.enabled = true;
     config
 }
 
 fn normalize_config_selections(config: &mut Config) {
     config.overlay.hotkey = normalize_hotkey_name(&config.overlay.hotkey);
     config.overlay.weapon = normalize_overlay_weapon(&config.overlay.weapon).to_string();
-    config.star.enabled = true;
 }
 
 fn apply_config_change(
@@ -481,4 +478,17 @@ fn relaunch_current_process(launch_without_terminal: bool) -> anyhow::Result<()>
 
     command.spawn()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_settings_keeps_the_star_lookup_off() {
+        let mut config = Config::default();
+        config.star.enabled = false;
+
+        assert!(!settings_config(config).star.enabled);
+    }
 }
