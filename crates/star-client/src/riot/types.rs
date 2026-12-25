@@ -410,6 +410,16 @@ pub struct PlayerIdentity {
     pub hide_account_level: Option<bool>,
 }
 
+impl PlayerIdentity {
+    /// The level to show, or 0 (shown as unknown) when the player hides it.
+    pub fn visible_account_level(&self) -> i32 {
+        if self.hide_account_level == Some(true) {
+            return 0;
+        }
+        self.account_level.unwrap_or(0)
+    }
+}
+
 // --- Loadouts ---
 
 #[derive(Debug, Clone, Deserialize)]
