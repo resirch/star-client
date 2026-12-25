@@ -27,6 +27,8 @@ const DATA_LOOP_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 const SETTINGS_SCROLL_MULTIPLIER: f32 = 64.0;
 /// How often the overlay checks its hotkey, tray menu and game focus.
 const OVERLAY_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
+/// Repaint this often even when nothing changed, in case Windows lost the last frame.
+const OVERLAY_REPAINT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 #[cfg(target_os = "windows")]
 const DETACHED_LAUNCH_ENV: &str = "STAR_CLIENT_DETACHED";
 
@@ -295,6 +297,7 @@ fn run_overlay(
     settings_requested: Arc<AtomicBool>,
 ) {
     use egui_overlay::EguiOverlay;
+    use egui_overlay::egui_window_glfw_passthrough::{glfw::WindowEvent, GlfwBackend};
 
     struct StarOverlay {
         app_state: Arc<RwLock<AppState>>,
@@ -309,6 +312,7 @@ fn run_overlay(
         settings_window_active: bool,
         settings_state: settings::SettingsState,
         painted: Option<PaintedFrame>,
+        painted_at: std::time::Instant,
     }
 
     /// What the window currently shows, used to skip identical repaints.
@@ -326,6 +330,16 @@ fn run_overlay(
                 .try_read()
                 .is_ok_and(|state| state.auto_visible);
             (auto_visible || self.key_held.load(Ordering::Relaxed)) && valorant_is_focused()
+        }
+
+        /// True when the last frame may no longer be on screen: the window system
+        /// reported anything but a mouse move, or it is a while ago.
+        fn repaint_due(&self, glfw_backend: &GlfwBackend) -> bool {
+            self.painted_at.elapsed() >= OVERLAY_REPAINT_INTERVAL
+                || glfw_backend
+                    .frame_events
+                    .iter()
+                    .any(|event| !matches!(event, WindowEvent::CursorPos(..)))
         }
 
         /// False while the window is hidden and blank, and nothing asks to show it.
@@ -372,7 +386,7 @@ fn run_overlay(
                     tray.poll_events();
                 }
 
-                if !self.needs_frame() {
+                if !self.repaint_due(glfw_backend) && !self.needs_frame() {
                     // Mouse moves are recorded even while hidden; don't let them pile up.
                     glfw_backend.raw_input.events.clear();
                     return Some((egui::PlatformOutput::default(), OVERLAY_POLL_INTERVAL));
@@ -419,18 +433,13 @@ fn run_overlay(
 
             // The overlay is static most of the time. The desktop compositor keeps
             // showing the last frame, so only paint when something changed.
-            use egui_overlay::egui_window_glfw_passthrough::glfw::WindowEvent;
             let frame = PaintedFrame {
                 framebuffer_size: glfw_backend.framebuffer_size_physical,
                 pixels_per_point,
                 shapes,
             };
-            let refresh_requested = glfw_backend
-                .frame_events
-                .iter()
-                .any(|event| matches!(event, WindowEvent::Refresh));
             if !self.settings_window_active
-                && !refresh_requested
+                && !self.repaint_due(glfw_backend)
                 && textures_delta.is_empty()
                 && self.painted.as_ref() == Some(&frame)
             {
@@ -441,6 +450,7 @@ fn run_overlay(
 
             let meshes = egui_context.tessellate(frame.shapes.clone(), pixels_per_point);
             self.painted = Some(frame);
+            self.painted_at = std::time::Instant::now();
 
             default_gfx_backend.render_egui(
                 meshes,
@@ -564,6 +574,7 @@ fn run_overlay(
         settings_window_active: false,
         settings_state: settings::SettingsState::default(),
         painted: None,
+        painted_at: std::time::Instant::now(),
     });
 }
 
