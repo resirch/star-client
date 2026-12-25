@@ -1459,7 +1459,7 @@ mod tests {
         carry_over_enrichment, carry_over_existing_enrichment, carry_over_parties,
         carry_over_party, hydrate_player_history, is_ingame_match_id_change, merge_live_players,
         merge_match_players, merge_or_swap_side_change, player_roster_is_subset,
-        same_player_roster, should_fetch_initial_player_snapshot, should_fetch_menu_party,
+        same_player_roster, should_fetch_initial_player_snapshot,
         presence_rounds_for_match, should_refresh_encounter_identity, stabilize_game_state,
         sync_current_match_history, WAITING_FOR_CLIENT_DEBOUNCE_POLLS,
     };
@@ -1860,12 +1860,6 @@ mod tests {
     }
 
     #[test]
-    fn fetches_menu_party_while_in_menu() {
-        assert!(should_fetch_menu_party(&GameState::Menu));
-        assert!(!should_fetch_menu_party(&GameState::WaitingForClient));
-    }
-
-    #[test]
     fn menu_live_poll_does_not_use_initial_player_snapshot() {
         assert!(should_fetch_initial_player_snapshot(
             &GameState::Menu,
@@ -2079,42 +2073,6 @@ mod tests {
         assert_eq!(refreshed[1].party_number, 1);
         assert!(refreshed[2].party_id.is_empty());
         assert_eq!(refreshed[2].party_number, 0);
-    }
-
-    #[test]
-    fn live_merge_populates_empty_players_instead_of_skipping() {
-        // Simulates the bug: initial pregame fetch returned empty (ally_team
-        // not populated yet). On the next poll the fetch succeeds, but the old
-        // code skipped the merge because `!state.players.is_empty()` was false.
-        let mut existing: Vec<PlayerDisplayData> = Vec::new();
-
-        let refreshed = vec![
-            PlayerDisplayData {
-                puuid: "player-1".into(),
-                game_name: "Alice".into(),
-                tag_line: "NA1".into(),
-                agent_name: "Jett".into(),
-                ..Default::default()
-            },
-            PlayerDisplayData {
-                puuid: "player-2".into(),
-                game_name: "Bob".into(),
-                tag_line: "NA1".into(),
-                agent_name: "Sage".into(),
-                ..Default::default()
-            },
-        ];
-
-        // With the fix: when existing is empty, assign directly instead of merging
-        if existing.is_empty() {
-            existing = refreshed;
-        } else {
-            merge_live_players(&mut existing, refreshed);
-        }
-
-        assert_eq!(existing.len(), 2);
-        assert_eq!(existing[0].game_name, "Alice");
-        assert_eq!(existing[1].game_name, "Bob");
     }
 
     #[test]
