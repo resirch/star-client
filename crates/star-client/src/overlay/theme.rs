@@ -64,6 +64,7 @@ pub fn star_font() -> FontId {
     FontId::new(14.0, mono_family())
 }
 
+/// Loads the overlay's fonts. Call once per context: the mapped files stay mapped.
 pub fn configure_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     let mut loaded_fonts = Vec::new();
@@ -74,12 +75,9 @@ pub fn configure_fonts(ctx: &egui::Context) {
         .unwrap_or_default();
 
     for source in monospace_font_sources() {
-        let path = Path::new(source.path);
-        let Ok(bytes) = std::fs::read(path) else {
+        let Some(mut font_data) = map_font(Path::new(source.path)) else {
             continue;
         };
-
-        let mut font_data = egui::FontData::from_owned(bytes);
         font_data.index = source.index;
         fonts.font_data.insert(source.name.into(), font_data);
         if let Some(family) = fonts.families.get_mut(&FontFamily::Monospace) {
@@ -92,12 +90,9 @@ pub fn configure_fonts(ctx: &egui::Context) {
     }
 
     for source in system_font_fallbacks() {
-        let path = Path::new(source.path);
-        let Ok(bytes) = std::fs::read(path) else {
+        let Some(mut font_data) = map_font(Path::new(source.path)) else {
             continue;
         };
-
-        let mut font_data = egui::FontData::from_owned(bytes);
         font_data.index = source.index;
         fonts.font_data.insert(source.name.into(), font_data);
         loaded_fonts.push(source.name.to_string());
@@ -144,6 +139,20 @@ pub fn configure_fonts(ctx: &egui::Context) {
     }
 
     ctx.set_fonts(fonts);
+}
+
+/// Memory-maps a font for the lifetime of the app.
+///
+/// The fallback fonts add up to about 100 MB, and egui clones owned font data
+/// several times. Mapped fonts are shared with the OS file cache, and only the
+/// pages holding glyphs that are actually drawn get loaded.
+fn map_font(path: &Path) -> Option<egui::FontData> {
+    let file = std::fs::File::open(path).ok()?;
+    // SAFETY: Windows does not let a mapped file be truncated or overwritten, and
+    // the mapping is leaked, so the bytes stay valid and unchanged.
+    let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
+    let bytes: &'static [u8] = Box::leak(Box::new(map));
+    Some(egui::FontData::from_static(bytes))
 }
 
 struct SystemFontSource {
