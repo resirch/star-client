@@ -99,7 +99,7 @@ pub async fn fetch_pregame_players(
             let mut display = build_basic_player(&p.subject, &name_map);
 
             if let Some(identity) = &p.player_identity {
-                display.account_level = identity.account_level.unwrap_or(0);
+                display.account_level = identity.visible_account_level();
                 display.is_incognito = identity.incognito.unwrap_or(false);
             }
 
@@ -178,7 +178,7 @@ pub async fn fetch_coregame_players(
         let mut display = build_basic_player(&p.subject, &name_map);
 
         if let Some(identity) = &p.player_identity {
-            display.account_level = identity.account_level.unwrap_or(0);
+            display.account_level = identity.visible_account_level();
             display.is_incognito = identity.incognito.unwrap_or(false);
         }
 
@@ -1740,5 +1740,19 @@ mod tests {
         let match_id = preferred_recent_match_id(None, &updates, Some(&history)).unwrap();
 
         assert_eq!(match_id, "latest-overall");
+    }
+
+    #[test]
+    fn hidden_account_levels_stay_hidden() {
+        let identity = |hide: bool| -> crate::riot::types::PlayerIdentity {
+            serde_json::from_value(serde_json::json!({
+                "AccountLevel": 321,
+                "HideAccountLevel": hide,
+            }))
+            .unwrap()
+        };
+
+        assert_eq!(identity(true).visible_account_level(), 0);
+        assert_eq!(identity(false).visible_account_level(), 321);
     }
 }

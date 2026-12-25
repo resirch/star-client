@@ -45,11 +45,10 @@ fn main() {
 
     tracing::info!("Star Client v{}", env!("CARGO_PKG_VERSION"));
 
-    let mut config = Config::load().unwrap_or_else(|e| {
+    let config = Config::load().unwrap_or_else(|e| {
         tracing::error!("Failed to load config: {}", e);
         Config::default()
     });
-    config.star.enabled = true;
 
     #[cfg(target_os = "windows")]
     if relaunch_without_terminal_if_needed(&config) {
@@ -254,7 +253,7 @@ async fn run_background_loop(
                 let shown = app_state.read().await.players.iter().map(|p| p.puuid.clone()).collect();
                 star::presence::mark_star_users(&app_state, &star, shown);
             }));
-            star_client.start_heartbeat_loop();
+            star_client.start_heartbeat_loop(&riot_auth.puuid);
         }
 
         let poll_heartbeat = Arc::new(parking_lot::Mutex::new(std::time::Instant::now()));
@@ -277,7 +276,7 @@ async fn run_background_loop(
                 _ = tokio::time::sleep(DATA_LOOP_WATCHDOG_INTERVAL) => {
                     if poll_heartbeat.lock().elapsed() >= DATA_LOOP_STALL_TIMEOUT {
                         tracing::warn!(
-                            "Data loop has not started a poll in {} seconds; restarting session bootstrap",
+                            "Data loop has made no progress in {} seconds; restarting session bootstrap",
                             DATA_LOOP_STALL_TIMEOUT.as_secs()
                         );
                         data_task.abort();

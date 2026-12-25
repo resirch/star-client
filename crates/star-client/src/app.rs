@@ -673,6 +673,8 @@ pub async fn run_data_loop(
                             player.game_name,
                             player.tag_line
                         );
+                        // One slow player is fine; only a load that stops moving is a stall.
+                        *poll_heartbeat.lock() = std::time::Instant::now();
                         players::enrich_player(
                             &api_guard,
                             &mut player,
@@ -776,6 +778,8 @@ pub async fn run_data_loop(
                             }
                         };
 
+                        // One slow player is fine; only a load that stops moving is a stall.
+                        *poll_heartbeat.lock() = std::time::Instant::now();
                         players::enrich_player(
                             &api_guard,
                             &mut player,
@@ -962,6 +966,8 @@ pub async fn run_data_loop(
                         state.players[*idx].clone()
                     };
 
+                    // One slow player is fine; only a load that stops moving is a stall.
+                    *poll_heartbeat.lock() = std::time::Instant::now();
                     players::enrich_player(
                         &api_guard,
                         &mut player,

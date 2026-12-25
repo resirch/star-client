@@ -64,8 +64,12 @@ fn detect_region_shard() -> Option<(String, String)> {
         .join("Logs")
         .join("ShooterGame.log");
 
-    let contents = std::fs::read_to_string(&log_path).ok()?;
+    parse_region_shard(&std::fs::read(&log_path).ok()?)
+}
 
+fn parse_region_shard(log: &[u8]) -> Option<(String, String)> {
+    // The log can hold bytes that aren't valid text, which must not hide the region.
+    let contents = String::from_utf8_lossy(log);
     let mut region = None;
     let mut shard = None;
 
@@ -94,5 +98,20 @@ fn detect_region_shard() -> Option<(String, String)> {
     match (region, shard) {
         (Some(r), Some(s)) => Some((r, s)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_region_shard;
+
+    #[test]
+    fn finds_the_region_in_a_log_with_invalid_text() {
+        let log = b"name: \xff\xfe\nhttps://glz-eu-1.eu.a.pvp.net/x\nhttps://pd.eu.a.pvp.net/y\n";
+
+        assert_eq!(
+            parse_region_shard(log),
+            Some(("eu".into(), "eu".into()))
+        );
     }
 }
