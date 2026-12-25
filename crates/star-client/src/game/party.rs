@@ -31,8 +31,9 @@ const SHARED_MATCHES_PER_PAIR: usize = 2;
 const MAX_DETAIL_FETCHES: usize = 10;
 /// Largest party any matchmade queue allows.
 const MAX_PARTY_SIZE: usize = 5;
-/// Histories are re-used across the pregame/in-game refreshes of one match.
-const HISTORY_CACHE_TTL: Duration = Duration::from_secs(120);
+/// Players cannot finish another match during this one, so histories are kept
+/// until the match changes. The refresh only catches results Riot posts late.
+const HISTORY_CACHE_TTL: Duration = Duration::from_secs(600);
 /// Completed match details never change, so their party maps are cached.
 const MATCH_PARTY_CACHE_LIMIT: usize = 256;
 const HOUR_MS: i64 = 60 * 60 * 1000;
@@ -79,7 +80,11 @@ pub fn apply_match_party_ids(players: &mut [PlayerDisplayData]) {
 /// Detects non-local parties from the party IDs of recently shared matches.
 /// Players who already have a party assignment are left untouched, and the
 /// local player is skipped because presence exposes their real party.
-pub async fn detect_parties(api: &RiotApiClient, players: &mut [PlayerDisplayData]) {
+pub async fn detect_parties(
+    api: &RiotApiClient,
+    match_id: &str,
+    players: &mut [PlayerDisplayData],
+) {
     let local_puuid = api.puuid().to_string();
     let presence = api
         .get_self_presence()
@@ -107,7 +112,7 @@ pub async fn detect_parties(api: &RiotApiClient, players: &mut [PlayerDisplayDat
     }
 
     let puuids: Vec<String> = targets.iter().map(|player| player.puuid.clone()).collect();
-    let histories = fetch_histories(api, &puuids).await;
+    let histories = fetch_histories(api, match_id, &puuids).await;
     let pairs = candidate_pairs(&targets, &histories, free_for_all);
     if pairs.is_empty() {
         return;
@@ -227,22 +232,45 @@ fn parse_history(value: &serde_json::Value) -> Vec<HistoryEntry> {
         .unwrap_or_default()
 }
 
-fn history_cache() -> &'static Mutex<HashMap<String, (Instant, History)>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, History)>>> = OnceLock::new();
+#[derive(Default)]
+struct HistoryCache {
+    match_id: String,
+    by_puuid: HashMap<String, (Instant, History)>,
+}
+
+impl HistoryCache {
+    /// Drops histories from an earlier match, and ones due for a refresh.
+    fn prune(&mut self, match_id: &str) {
+        if self.match_id != match_id {
+            self.match_id = match_id.to_string();
+            self.by_puuid.clear();
+        }
+        self.by_puuid
+            .retain(|_, (fetched_at, _)| fetched_at.elapsed() < HISTORY_CACHE_TTL);
+    }
+}
+
+fn history_cache() -> &'static Mutex<HistoryCache> {
+    static CACHE: OnceLock<Mutex<HistoryCache>> = OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
 
-async fn fetch_histories(api: &RiotApiClient, puuids: &[String]) -> HashMap<String, History> {
+async fn fetch_histories(
+    api: &RiotApiClient,
+    match_id: &str,
+    puuids: &[String],
+) -> HashMap<String, History> {
     let mut histories = HashMap::new();
     let mut missing = Vec::new();
     {
-        let cache = history_cache().lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = history_cache().lock().unwrap_or_else(|e| e.into_inner());
+        cache.prune(match_id);
         for puuid in puuids {
-            match cache.get(puuid) {
-                Some((fetched_at, history)) if fetched_at.elapsed() < HISTORY_CACHE_TTL => {
+            match cache.by_puuid.get(puuid) {
+                Some((_, history)) => {
                     histories.insert(puuid.clone(), history.clone());
                 }
-                _ => missing.push(puuid.clone()),
+                None => missing.push(puuid.clone()),
             }
         }
     }
@@ -255,12 +283,13 @@ async fn fetch_histories(api: &RiotApiClient, puuids: &[String]) -> HashMap<Stri
     .await;
 
     let mut cache = history_cache().lock().unwrap_or_else(|e| e.into_inner());
-    cache.retain(|_, (fetched_at, _)| fetched_at.elapsed() < HISTORY_CACHE_TTL);
     for (puuid, result) in missing.into_iter().zip(results) {
         match result {
             Ok(value) => {
                 let history: History = Arc::new(parse_history(&value));
-                cache.insert(puuid.clone(), (Instant::now(), history.clone()));
+                cache
+                    .by_puuid
+                    .insert(puuid.clone(), (Instant::now(), history.clone()));
                 histories.insert(puuid, history);
             }
             Err(error) => tracing::debug!("Match history lookup failed for {puuid}: {error}"),
@@ -1056,5 +1085,20 @@ mod detection_tests {
                 start_ms: 123,
             }]
         );
+    }
+
+    #[test]
+    fn histories_are_kept_only_for_the_same_match() {
+        let mut cache = HistoryCache::default();
+        cache.prune("one");
+        cache
+            .by_puuid
+            .insert("a".into(), (Instant::now(), Arc::new(Vec::new())));
+
+        cache.prune("one");
+        assert!(cache.by_puuid.contains_key("a"));
+
+        cache.prune("two");
+        assert!(cache.by_puuid.is_empty());
     }
 }
