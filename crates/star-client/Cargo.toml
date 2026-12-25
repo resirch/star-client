@@ -19,6 +19,7 @@ toml = "0.8"
 base64 = "0.22"
 rusqlite = { version = "0.32", features = ["bundled"] }
 directories = "5"
+memmap2 = "0.9"
 tray-icon = "0.19"
 discord-rich-presence = "1.1"
 winit = "0.30"

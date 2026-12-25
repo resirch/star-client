@@ -4119,6 +4119,7 @@ dependencies = [
  "egui_overlay",
  "futures-util",
  "image",
+ "memmap2",
  "parking_lot",
  "reqwest",
  "rusqlite",
