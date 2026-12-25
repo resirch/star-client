@@ -19,9 +19,9 @@ pub struct RiotApiClient {
     map_splash_cache: HashMap<String, String>,
     map_cache_fetched_at: Option<Instant>,
     unknown_map_ids: HashSet<String>,
-    /// Skin levels of `skin_cache_weapon` only, the weapon the overlay shows.
-    skin_cache: HashMap<String, SkinLevelInfo>,
+    /// The weapon `skin_cache` holds the skin levels of.
     skin_cache_weapon: &'static str,
+    skin_cache: HashMap<String, SkinLevelInfo>,
 }
 
 impl RiotApiClient {
@@ -43,8 +43,8 @@ impl RiotApiClient {
             map_splash_cache: HashMap::new(),
             map_cache_fetched_at: None,
             unknown_map_ids: HashSet::new(),
-            skin_cache: HashMap::new(),
             skin_cache_weapon: "",
+            skin_cache: HashMap::new(),
         })
     }
 
