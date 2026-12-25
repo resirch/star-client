@@ -571,6 +571,19 @@ impl RiotApiClient {
         Ok(())
     }
 
+    /// Fetches the agent, map and skin lists if they are not cached yet.
+    pub async fn load_catalogs(&mut self, weapon_uuid: &'static str) {
+        if let Err(e) = self.fetch_agents().await {
+            tracing::debug!("Could not load the agent list early: {}", e);
+        }
+        if let Err(e) = self.fetch_maps_if_needed(false).await {
+            tracing::debug!("Could not load the map list early: {}", e);
+        }
+        if let Err(e) = self.fetch_skin_levels(weapon_uuid).await {
+            tracing::debug!("Could not load the skin list early: {}", e);
+        }
+    }
+
     pub async fn fetch_agents(&mut self) -> Result<()> {
         self.fetch_agents_if_needed(false).await
     }
