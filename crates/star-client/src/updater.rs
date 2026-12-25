@@ -4,10 +4,12 @@ use semver::Version;
 use serde::Deserialize;
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::RwLock;
 
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const GITHUB_RELEASE_API: &str = "https://api.github.com/repos/resirch/star-client/releases/latest";
+const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Deserialize)]
 struct GitHubRelease {
@@ -41,16 +43,21 @@ pub async fn maybe_prompt_for_update(app_state: &Arc<RwLock<AppState>>) -> Resul
         update.version
     );
 
-    if prompt_for_update(&update)? {
-        open_release_page(&update.html_url)?;
-    }
-
-    Ok(())
+    // The prompt blocks its thread until the user answers.
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        if prompt_for_update(&update)? {
+            open_release_page(&update.html_url)?;
+        }
+        Ok(())
+    })
+    .await
+    .context("update prompt failed")?
 }
 
 async fn check_for_update() -> Result<Option<AvailableUpdate>> {
     let client = reqwest::Client::builder()
         .user_agent(format!("star-client/{}", CURRENT_VERSION))
+        .timeout(UPDATE_CHECK_TIMEOUT)
         .build()
         .context("failed to build updater HTTP client")?;
 
