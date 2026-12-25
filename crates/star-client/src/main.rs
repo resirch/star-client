@@ -231,15 +231,21 @@ async fn run_background_loop(
         let api = Arc::new(RwLock::new(api_client));
 
         let star_client = Arc::new(StarClient::new(&config.star.backend_url));
+        let mut star_registration = None;
         if config.star.enabled {
             // Don't wait for the backend: the overlay works without it.
             let star = Arc::clone(&star_client);
             let puuid = riot_auth.puuid.clone();
-            tokio::spawn(async move {
+            let app_state = Arc::clone(&app_state);
+            star_registration = Some(tokio::spawn(async move {
                 if let Err(e) = star.register(&puuid).await {
                     tracing::warn!("Star registration failed (backend may be offline): {}", e);
+                    return;
                 }
-            });
+                // Players may already be on screen, looked up before we were registered.
+                let shown = app_state.read().await.players.iter().map(|p| p.puuid.clone()).collect();
+                star::presence::mark_star_users(&app_state, &star, shown);
+            }));
             star_client.start_heartbeat_loop();
         }
 
@@ -272,6 +278,10 @@ async fn run_background_loop(
                     }
                 }
             }
+        }
+
+        if let Some(registration) = star_registration {
+            registration.abort();
         }
 
         // Deregister from star backend when the session ends
