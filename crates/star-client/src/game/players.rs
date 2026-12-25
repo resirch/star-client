@@ -3,9 +3,14 @@ use crate::game::party;
 use crate::game::teams;
 use crate::riot::api::RiotApiClient;
 use crate::riot::types::*;
-use crate::stats::performance::extract_player_performance;
+use crate::stats::performance::{extract_player_performance, PerformanceStats};
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
+
+/// Finished matches whose player stats are kept, about 2 KB each.
+const MATCH_STATS_CACHE_LIMIT: usize = 1000;
 
 pub const OVERLAY_WEAPONS: &[&str] = &[
     "Vandal", "Phantom", "Operator", "Sheriff", "Spectre", "Classic",
@@ -59,6 +64,7 @@ pub async fn fetch_pregame_players(
 ) -> Result<Vec<PlayerDisplayData>> {
     tracing::debug!("Fetching pregame players for match_id={}", match_id);
     let pregame = api.get_pregame_match(match_id).await?;
+    api.enter_match(match_id);
     if let Err(e) = api.fetch_agents().await {
         tracing::warn!("Failed to fetch agent data from valorant-api.com: {}", e);
     }
@@ -76,7 +82,7 @@ pub async fn fetch_pregame_players(
         puuids.len(),
         pregame_teams.len()
     );
-    let names = api.get_names(&puuids).await.unwrap_or_default();
+    let names = api.get_names(&puuids).await;
     tracing::debug!("Pregame name service returned {} entries", names.len());
     let name_map: HashMap<String, &NameServiceEntry> =
         names.iter().map(|n| (n.subject.clone(), n)).collect();
@@ -128,19 +134,33 @@ pub async fn fetch_coregame_players(
 ) -> Result<Vec<PlayerDisplayData>> {
     tracing::debug!("Fetching coregame players for match_id={}", match_id);
     let coregame = api.get_coregame_match(match_id).await?;
+    api.enter_match(match_id);
     if let Err(e) = api.fetch_agents().await {
         tracing::warn!("Failed to fetch agent data from valorant-api.com: {}", e);
     }
-    api.fetch_skin_levels().await.ok();
+    api.fetch_skin_levels(overlay_weapon_uuid(&config.overlay.weapon))
+        .await
+        .ok();
 
     let puuids: Vec<String> = coregame.players.iter().map(|p| p.subject.clone()).collect();
     tracing::debug!("Coregame player puuids: {}", puuids.len());
-    let names = api.get_names(&puuids).await.unwrap_or_default();
+    let names = api.get_names(&puuids).await;
     tracing::debug!("Coregame name service returned {} entries", names.len());
     let name_map: HashMap<String, &NameServiceEntry> =
         names.iter().map(|n| (n.subject.clone(), n)).collect();
 
-    let loadouts = api.get_coregame_loadouts(match_id).await.ok();
+    // Players can swap agents in the Range, but the match keeps the agent
+    // they loaded in with, so prefer the loadout's agent there and ask for it
+    // on every poll.
+    let in_range = crate::game::match_data::is_range(
+        coregame.provisioning_flow.as_deref(),
+        coregame.map_i_d.as_deref(),
+    );
+    let loadouts = if in_range {
+        api.get_coregame_loadouts(match_id).await.ok()
+    } else {
+        api.get_match_loadouts(match_id, &puuids).await.ok()
+    };
     tracing::debug!("Coregame loadouts available: {}", loadouts.is_some());
 
     let loadout_map: HashMap<String, &PlayerLoadout> = loadouts
@@ -152,13 +172,6 @@ pub async fn fetch_coregame_players(
                 .collect()
         })
         .unwrap_or_default();
-
-    // Players can swap agents in the Range, but the match keeps the agent
-    // they loaded in with, so prefer the loadout's agent there.
-    let in_range = coregame
-        .provisioning_flow
-        .as_deref()
-        .is_some_and(crate::game::match_data::is_range_flow);
 
     let mut players = Vec::new();
     for p in &coregame.players {
@@ -451,9 +464,10 @@ fn local_presence_party_number(players: &[PlayerDisplayData], local_puuid: &str)
         .max(1)
 }
 
-pub async fn fetch_menu_party_players(api: &RiotApiClient) -> Result<Vec<PlayerDisplayData>> {
+pub async fn fetch_menu_party_players(api: &mut RiotApiClient) -> Result<Vec<PlayerDisplayData>> {
     let presences = api.get_valorant_presences().await.unwrap_or_default();
-    let local_puuid = api.puuid();
+    let local_puuid = api.puuid().to_string();
+    let local_puuid = local_puuid.as_str();
     let local_presence = presences
         .iter()
         .find(|(puuid, _)| puuid == local_puuid)
@@ -476,7 +490,7 @@ pub async fn fetch_menu_party_players(api: &RiotApiClient) -> Result<Vec<PlayerD
         );
     }
 
-    let names = api.get_names(&party_puuids).await.unwrap_or_default();
+    let names = api.get_names(&party_puuids).await;
     let name_map: HashMap<String, &NameServiceEntry> = names
         .iter()
         .map(|name| (name.subject.clone(), name))
@@ -532,6 +546,12 @@ pub async fn enrich_player(
     current_season: &Option<String>,
     season_lookup: &SeasonLookup,
 ) {
+    if api.is_rate_limited() {
+        player.retry_stats = true;
+        return;
+    }
+    let last_limit = api.rate_limited_until();
+
     let puuid = player.puuid.clone();
     let short_id = &puuid[..8.min(puuid.len())];
     tracing::debug!(
@@ -588,7 +608,8 @@ pub async fn enrich_player(
         }
     };
 
-    player.enriched = mmr_ok || comp_ok;
+    player.enriched |= mmr_ok || comp_ok;
+    player.retry_stats = api.rate_limited_until() != last_limit;
 }
 
 fn extract_rank_data(
@@ -801,6 +822,85 @@ fn earned_rr_from_update(update: &CompetitiveUpdate) -> Option<i32> {
     }
 }
 
+/// The parts of one finished match that feed a player's K/D and HS%.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct PlayerMatchStats {
+    performance: Option<PerformanceStats>,
+    /// Head, body and leg hits.
+    shots: (i32, i32, i32),
+}
+
+/// PUUID -> stats for one finished match.
+type MatchStats = Arc<HashMap<String, PlayerMatchStats>>;
+
+/// Least-recently-used cache of finished matches. Their details never change,
+/// and party members share matches with each other and from game to game.
+#[derive(Default)]
+struct MatchStatsCache {
+    matches: HashMap<String, (Instant, MatchStats)>,
+}
+
+impl MatchStatsCache {
+    fn get(&mut self, match_id: &str) -> Option<MatchStats> {
+        let (last_used, stats) = self.matches.get_mut(match_id)?;
+        *last_used = Instant::now();
+        Some(Arc::clone(stats))
+    }
+
+    fn insert(&mut self, match_id: &str, stats: MatchStats, limit: usize) {
+        self.matches
+            .insert(match_id.to_string(), (Instant::now(), stats));
+        while self.matches.len() > limit {
+            let oldest = self
+                .matches
+                .iter()
+                .min_by_key(|(_, (last_used, _))| *last_used)
+                .map(|(match_id, _)| match_id.clone());
+            let Some(oldest) = oldest else { break };
+            self.matches.remove(&oldest);
+        }
+    }
+}
+
+fn match_stats_cache() -> &'static Mutex<MatchStatsCache> {
+    static CACHE: OnceLock<Mutex<MatchStatsCache>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// Stats for every player in a finished match, downloaded at most once.
+/// Failed downloads are not cached, so they are retried on the next lookup.
+async fn fetch_match_stats(api: &RiotApiClient, match_id: &str) -> Result<MatchStats> {
+    let cached = match_stats_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(match_id);
+    if let Some(stats) = cached {
+        return Ok(stats);
+    }
+
+    let details = api.get_match_details(match_id).await?;
+    let stats = Arc::new(summarize_match(&details));
+    match_stats_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(match_id, Arc::clone(&stats), MATCH_STATS_CACHE_LIMIT);
+    Ok(stats)
+}
+
+fn summarize_match(details: &MatchDetailsResponse) -> HashMap<String, PlayerMatchStats> {
+    details
+        .players
+        .iter()
+        .map(|player| {
+            let stats = PlayerMatchStats {
+                performance: extract_player_performance(details, &player.subject),
+                shots: aggregate_damage(details, &player.subject),
+            };
+            (player.subject.clone(), stats)
+        })
+        .collect()
+}
+
 async fn extract_performance_from_matches(
     display: &mut PlayerDisplayData,
     api: &RiotApiClient,
@@ -825,7 +925,7 @@ async fn extract_performance_from_matches(
         // Fetch match details for all current-act matches concurrently
         let futs: Vec<_> = act_match_ids
             .iter()
-            .map(|id| api.get_match_details(id))
+            .map(|id| fetch_match_stats(api, id))
             .collect();
         let results = futures_util::future::join_all(futs).await;
 
@@ -837,17 +937,19 @@ async fn extract_performance_from_matches(
         let mut match_count = 0;
 
         for result in results {
-            if let Ok(details) = result {
-                if let Some(perf) = extract_player_performance(&details, &display.puuid) {
-                    total_kills += perf.kills;
-                    total_deaths += perf.deaths;
-                    match_count += 1;
-                }
-                let (hs, bs, ls) = aggregate_damage(&details, &display.puuid);
-                total_hs += hs;
-                total_bs += bs;
-                total_ls += ls;
+            let Ok(stats) = result else { continue };
+            let Some(player) = stats.get(&display.puuid) else {
+                continue;
+            };
+            if let Some(perf) = &player.performance {
+                total_kills += perf.kills;
+                total_deaths += perf.deaths;
+                match_count += 1;
             }
+            let (hs, bs, ls) = player.shots;
+            total_hs += hs;
+            total_bs += bs;
+            total_ls += ls;
         }
 
         if match_count > 0 {
@@ -874,8 +976,10 @@ async fn extract_performance_from_matches(
         return;
     };
 
-    if let Ok(details) = api.get_match_details(&match_id).await {
-        apply_match_performance(display, &details);
+    if let Ok(stats) = fetch_match_stats(api, &match_id).await {
+        if let Some(player) = stats.get(&display.puuid) {
+            apply_match_performance(display, player);
+        }
     }
 }
 
@@ -908,12 +1012,12 @@ fn latest_match_id_from_history(history: &serde_json::Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn apply_match_performance(display: &mut PlayerDisplayData, details: &MatchDetailsResponse) {
-    if let Some(performance) = extract_player_performance(details, &display.puuid) {
+fn apply_match_performance(display: &mut PlayerDisplayData, stats: &PlayerMatchStats) {
+    if let Some(performance) = &stats.performance {
         display.kd = performance.kd;
     }
 
-    let (hs, bs, ls) = aggregate_damage(details, &display.puuid);
+    let (hs, bs, ls) = stats.shots;
     let total = hs + bs + ls;
     if total > 0 {
         display.headshot_percent = (hs as f64 / total as f64 * 100.0 * 10.0).round() / 10.0;
@@ -1000,10 +1104,10 @@ pub fn normalize_overlay_weapon(name: &str) -> &'static str {
         .unwrap_or("Vandal")
 }
 
-fn overlay_weapon_uuid(weapon_name: &str) -> &'static str {
+pub fn overlay_weapon_uuid(weapon_name: &str) -> &'static str {
     match normalize_overlay_weapon(weapon_name) {
         "Vandal" => "9c82e19d-4575-0200-1a81-3eacf00cf872",
-        "Phantom" => "ee8e8d15-496b-07ac-f604-8f8488911e76",
+        "Phantom" => "ee8e8d15-496b-07ac-e5f6-8fae5d4c7b1a",
         "Operator" => "a03b24d3-4319-996d-0f8c-94bbfba1dfc7",
         "Sheriff" => "e336c6b8-418d-9340-d77f-7a9e4cfe0702",
         "Spectre" => "462080d1-4035-2937-7c09-27aa2a5c27a7",
@@ -1028,7 +1132,7 @@ mod tests {
         earned_rr_from_update, extract_latest_comp_update, extract_rank_data,
         local_presence_party_number, normalize_overlay_weapon, preferred_recent_match_id,
         roster_team_map_from_pregame, sanitize_roster_team_ids, selected_character_id,
-        SeasonLookup,
+        summarize_match, MatchStatsCache, SeasonLookup,
     };
     use crate::riot::types::{
         CompetitiveUpdate, CompetitiveUpdatesResponse, ContentResponse, ContentSeason, MmrResponse,
@@ -1037,6 +1141,50 @@ mod tests {
     };
     use serde_json::json;
     use std::collections::{HashMap, HashSet};
+
+    #[test]
+    fn match_summary_keeps_each_players_kills_deaths_and_shots() {
+        let details = serde_json::from_value(json!({
+            "matchInfo": { "matchId": "m", "mapId": "map" },
+            "players": [
+                { "subject": "a", "stats": { "kills": 20, "deaths": 10 } },
+                { "subject": "b" }
+            ],
+            "roundResults": [{ "playerStats": [
+                { "subject": "a", "damage": [
+                    { "headshots": 1, "bodyshots": 2, "legshots": 3 },
+                    { "headshots": 1 }
+                ] },
+                { "subject": "b", "damage": [{ "bodyshots": 4 }] }
+            ] }]
+        }))
+        .unwrap();
+
+        let stats = summarize_match(&details);
+
+        let performance = stats["a"].performance.as_ref().unwrap();
+        assert_eq!((performance.kills, performance.deaths), (20, 10));
+        assert_eq!(stats["a"].shots, (2, 2, 3));
+        assert_eq!(stats["b"].performance, None);
+        assert_eq!(stats["b"].shots, (0, 4, 0));
+    }
+
+    #[test]
+    fn match_stats_cache_drops_the_least_recently_used_match() {
+        let mut cache = MatchStatsCache::default();
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(2));
+        cache.insert("party", Default::default(), 2);
+        pause();
+        cache.insert("stranger", Default::default(), 2);
+        pause();
+        assert!(cache.get("party").is_some());
+        pause();
+        cache.insert("new", Default::default(), 2);
+
+        assert!(cache.get("party").is_some());
+        assert!(cache.get("stranger").is_none());
+        assert!(cache.get("new").is_some());
+    }
 
     #[test]
     fn selected_character_id_ignores_unpicked_agents() {

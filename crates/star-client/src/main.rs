@@ -25,6 +25,10 @@ const STARTUP_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(
 const DATA_LOOP_WATCHDOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 const DATA_LOOP_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 const SETTINGS_SCROLL_MULTIPLIER: f32 = 64.0;
+/// How often the overlay checks its hotkey, tray menu and game focus.
+const OVERLAY_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
+/// Repaint this often even when nothing changed, in case Windows lost the last frame.
+const OVERLAY_REPAINT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 #[cfg(target_os = "windows")]
 const DETACHED_LAUNCH_ENV: &str = "STAR_CLIENT_DETACHED";
 
@@ -172,9 +176,13 @@ async fn run_background_loop(
     config: Config,
     quit_flag: Arc<AtomicBool>,
 ) {
-    if let Err(error) = updater::maybe_prompt_for_update(&app_state).await {
-        tracing::warn!("Auto update check failed: {}", error);
-    }
+    // In its own task: a slow GitHub or an unanswered prompt must not delay the overlay.
+    let app_state_update = Arc::clone(&app_state);
+    tokio::spawn(async move {
+        if let Err(error) = updater::maybe_prompt_for_update(&app_state_update).await {
+            tracing::warn!("Auto update check failed: {}", error);
+        }
+    });
 
     tokio::spawn(discord::rpc::run(
         Arc::clone(&app_state),
@@ -231,10 +239,21 @@ async fn run_background_loop(
         let api = Arc::new(RwLock::new(api_client));
 
         let star_client = Arc::new(StarClient::new(&config.star.backend_url));
+        let mut star_registration = None;
         if config.star.enabled {
-            if let Err(e) = star_client.register(&riot_auth.puuid).await {
-                tracing::warn!("Star registration failed (backend may be offline): {}", e);
-            }
+            // Don't wait for the backend: the overlay works without it.
+            let star = Arc::clone(&star_client);
+            let puuid = riot_auth.puuid.clone();
+            let app_state = Arc::clone(&app_state);
+            star_registration = Some(tokio::spawn(async move {
+                if let Err(e) = star.register(&puuid).await {
+                    tracing::warn!("Star registration failed (backend may be offline): {}", e);
+                    return;
+                }
+                // Players may already be on screen, looked up before we were registered.
+                let shown = app_state.read().await.players.iter().map(|p| p.puuid.clone()).collect();
+                star::presence::mark_star_users(&app_state, &star, shown);
+            }));
             star_client.start_heartbeat_loop();
         }
 
@@ -269,6 +288,10 @@ async fn run_background_loop(
             }
         }
 
+        if let Some(registration) = star_registration {
+            registration.abort();
+        }
+
         // Deregister from star backend when the session ends
         if config.star.enabled {
             if let Err(e) = star_client.deregister().await {
@@ -293,6 +316,7 @@ fn run_overlay(
     settings_requested: Arc<AtomicBool>,
 ) {
     use egui_overlay::EguiOverlay;
+    use egui_overlay::egui_window_glfw_passthrough::{glfw::WindowEvent, GlfwBackend};
 
     struct StarOverlay {
         app_state: Arc<RwLock<AppState>>,
@@ -306,6 +330,50 @@ fn run_overlay(
         settings_open: bool,
         settings_window_active: bool,
         settings_state: settings::SettingsState,
+        painted: Option<PaintedFrame>,
+        painted_at: std::time::Instant,
+    }
+
+    /// What the window currently shows, used to skip identical repaints.
+    #[derive(PartialEq)]
+    struct PaintedFrame {
+        framebuffer_size: [u32; 2],
+        pixels_per_point: f32,
+        shapes: Vec<egui::epaint::ClippedShape>,
+    }
+
+    impl StarOverlay {
+        fn overlay_wanted(&self) -> bool {
+            let auto_visible = self
+                .app_state
+                .try_read()
+                .is_ok_and(|state| state.auto_visible);
+            (auto_visible || self.key_held.load(Ordering::Relaxed)) && valorant_is_focused()
+        }
+
+        /// True when the last frame may no longer be on screen: the window system
+        /// reported anything but a mouse move, or it is a while ago.
+        fn repaint_due(&self, glfw_backend: &GlfwBackend) -> bool {
+            self.painted_at.elapsed() >= OVERLAY_REPAINT_INTERVAL
+                || glfw_backend
+                    .frame_events
+                    .iter()
+                    .any(|event| !matches!(event, WindowEvent::CursorPos(..)))
+        }
+
+        /// False while the window is hidden and blank, and nothing asks to show it.
+        fn needs_frame(&self) -> bool {
+            let blank = self
+                .painted
+                .as_ref()
+                .is_some_and(|frame| frame.shapes.is_empty());
+            !blank
+                || self.shown
+                || self.settings_open
+                || self.settings_window_active
+                || self.settings_requested.load(Ordering::Relaxed)
+                || self.overlay_wanted()
+        }
     }
 
     impl EguiOverlay for StarOverlay {
@@ -332,6 +400,16 @@ fn run_overlay(
                 self.initialized = true;
                 init_window(glfw_backend);
                 overlay::theme::configure_fonts(egui_context);
+            } else {
+                if let Some(tray) = &self.tray {
+                    tray.poll_events();
+                }
+
+                if !self.repaint_due(glfw_backend) && !self.needs_frame() {
+                    // Mouse moves are recorded even while hidden; don't let them pile up.
+                    glfw_backend.raw_input.events.clear();
+                    return Some((egui::PlatformOutput::default(), OVERLAY_POLL_INTERVAL));
+                }
             }
 
             unsafe {
@@ -367,11 +445,31 @@ fn run_overlay(
                 pixels_per_point,
                 viewport_output,
             } = egui_context.end_pass();
-            let meshes = egui_context.tessellate(shapes, pixels_per_point);
             let repaint_after = viewport_output
                 .into_iter()
                 .map(|f| f.1.repaint_delay)
                 .collect::<Vec<std::time::Duration>>()[0];
+
+            // The overlay is static most of the time. The desktop compositor keeps
+            // showing the last frame, so only paint when something changed.
+            let frame = PaintedFrame {
+                framebuffer_size: glfw_backend.framebuffer_size_physical,
+                pixels_per_point,
+                shapes,
+            };
+            if !self.settings_window_active
+                && !self.repaint_due(glfw_backend)
+                && textures_delta.is_empty()
+                && self.painted.as_ref() == Some(&frame)
+            {
+                // egui may ask for an immediate repaint. Swapping buffers used to pace
+                // that to vsync; without a swap, wait for the next poll instead.
+                return Some((platform_output, repaint_after.max(OVERLAY_POLL_INTERVAL)));
+            }
+
+            let meshes = egui_context.tessellate(frame.shapes.clone(), pixels_per_point);
+            self.painted = Some(frame);
+            self.painted_at = std::time::Instant::now();
 
             default_gfx_backend.render_egui(
                 meshes,
@@ -394,10 +492,6 @@ fn run_overlay(
             if self.quit_flag.load(Ordering::Relaxed) {
                 glfw_backend.window.set_should_close(true);
                 return;
-            }
-
-            if let Some(tray) = &self.tray {
-                tray.poll_events();
             }
 
             let settings_open_requested = self.settings_requested.swap(false, Ordering::Relaxed);
@@ -439,7 +533,7 @@ fn run_overlay(
                     self.settings_state.clear();
                 }
 
-                egui_context.request_repaint_after(std::time::Duration::from_millis(16));
+                egui_context.request_repaint_after(OVERLAY_POLL_INTERVAL);
                 return;
             }
 
@@ -482,7 +576,7 @@ fn run_overlay(
                 self.shown = false;
             }
 
-            egui_context.request_repaint_after(std::time::Duration::from_millis(16));
+            egui_context.request_repaint_after(OVERLAY_POLL_INTERVAL);
         }
     }
 
@@ -498,6 +592,8 @@ fn run_overlay(
         settings_open: false,
         settings_window_active: false,
         settings_state: settings::SettingsState::default(),
+        painted: None,
+        painted_at: std::time::Instant::now(),
     });
 }
 
